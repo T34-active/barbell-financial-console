@@ -185,6 +185,60 @@ export interface LiveFxSnapshot {
   source: string
 }
 
+/** Incerto 双周听证一条 */
+export interface IncertoHearingEntry {
+  id: string
+  /** 听证日 YYYY-MM-DD（北京） */
+  date: string
+  /** 这两周公司多看见我哪块非前端能力 */
+  note: string
+  /** 是否写出了具体事件 */
+  has_evidence: boolean
+  created_at: string
+}
+
+/**
+ * 《不确定性》遍历性契约：资产杠铃 + 职业甲轨
+ * 存在 settings，随备份/云仓一起走
+ */
+export interface IncertoContract {
+  enabled: boolean
+  /** 起算日 YYYY-MM-DD */
+  start_date: string
+  /** 截止日 YYYY-MM-DD（约 +90 天） */
+  end_date: string
+  /** 中期硬节点 YYYY-MM-DD */
+  mid_checkpoint: string
+  /** 是否启用双周听证 */
+  biweekly_hearing: boolean
+  /** 职业主轨 */
+  career_track: string
+  /** 失败定义 */
+  failure_definition: string
+  /** 失败惩罚 */
+  penalty: string
+  /** 资产契约摘要 */
+  asset_summary: string
+  /** 职业契约摘要 */
+  career_summary: string
+  /** 安全端目标占比（相对安全+进取，不含另类噪音） */
+  safe_target_ratio: number
+  /** 进取端目标占比 */
+  risk_target_ratio: number
+  /** 进取端内部：分红林迪目标占比 */
+  dividend_of_risk_target: number
+  /** 分红林迪持仓 id（如 ko、schd） */
+  dividend_asset_ids: string[]
+  /** 高凸性持仓 id（如 qqq、qqqm） */
+  convex_asset_ids: string[]
+  hearings: IncertoHearingEntry[]
+  /** 是否已触发失败惩罚 */
+  penalty_triggered: boolean
+  penalty_triggered_at?: string
+  /** 连续空听证次数（≥2 提前触发） */
+  consecutive_empty_hearings: number
+}
+
 export interface AppSettings {
   base_currency: BaseCurrency
   /** 汇丰银行红线预警值（HKD） */
@@ -195,6 +249,8 @@ export interface AppSettings {
   fx_live?: LiveFxSnapshot | null
   asset_classification: AssetClassification
   rules: FinanceRules
+  /** Incerto 遍历性契约（可选；旧备份无此字段时由 normalize 补齐） */
+  incerto_contract?: IncertoContract
 }
 
 export interface AccountsState {
@@ -235,6 +291,8 @@ export interface YuanGouRecord {
 }
 
 export interface YuanGouState {
+  /** 是否开放一元购打卡；活动下线后为 false，仅保留历史 */
+  enabled: boolean
   /** 每日参与花费（CNY），默认 1 */
   daily_cost_cny: number
   /** 抢到额度时获得的 USDT，默认 1 */
@@ -316,6 +374,15 @@ export interface SalaryRatios {
   travel_fund: number
 }
 
+/** 工资分配比例的一行。同一去向的多行会加总后入账。 */
+export interface SalaryRatioItem {
+  id: string
+  key: SalaryLineKey
+  label: string
+  /** 0–1 */
+  ratio: number
+}
+
 /** 快乐基金按月硬预留（如 Cursor Pro 60 USD） */
 export interface FunFundRecurringCharge {
   id: string
@@ -326,6 +393,16 @@ export interface FunFundRecurringCharge {
   billing_day: number
   enabled: boolean
 }
+
+/** 快乐基金口袋账户：银行卡 / 微信 / 支付宝等，可增删 */
+export interface FunFundPocketAccount {
+  id: string
+  name: string
+  amount: number
+}
+
+/** 快乐基金现金落在哪一处（口袋账户 id；旧数据 bank / wechat 仍有效） */
+export type FunFundWallet = string
 
 /** 已从快乐基金扣除的订阅账期 */
 export interface FunFundChargePayment {
@@ -338,6 +415,8 @@ export interface FunFundChargePayment {
   amount: number
   currency: BaseCurrency
   paid_at: string
+  /** 扣款口袋账户 id；报销退回原处。缺省视为默认口袋 */
+  wallet?: FunFundWallet
   /** 可向公司报销的日期 YYYY-MM-DD */
   reimburse_due?: string
   /** 报销说明 */
@@ -349,6 +428,8 @@ export interface FunFundChargePayment {
 export interface SalaryPlanSettings {
   currency: 'CNY'
   ratios: SalaryRatios
+  /** 可增删改的分配比例；ratios 是按去向加总后的结果 */
+  ratio_items: SalaryRatioItem[]
   /** 应急备用金目标（CNY），与 rules.safety_cap 同步 */
   safety_pad_target: number
   /** 美股种子汇出周期（月） */
@@ -365,8 +446,14 @@ export interface YulibaoBuckets {
   us_seed_parking: number
   /** 现金观察仓：高估时暂扣的进攻份额，仍在余利宝 */
   cash_observation: number
-  /** 快乐基金当月余量（不计入安全端净资产，不进余利宝） */
+  /** 快乐基金口袋账户列表（不进余利宝，不进净资产） */
+  fun_fund_accounts: FunFundPocketAccount[]
+  /** 快乐基金总额 = 各口袋合计（不计入安全端净资产，不进余利宝） */
   fun_fund_pocket: number
+  /** @deprecated 旧字段，加载时迁移进 fun_fund_accounts */
+  fun_fund_bank?: number
+  /** @deprecated 旧字段，加载时迁移进 fun_fund_accounts */
+  fun_fund_wechat?: number
   /** 旅游基金：暂存余利宝吃利息，出行时再花；不计入储蓄率 */
   travel_fund_pocket: number
 }
@@ -414,6 +501,10 @@ export interface ExtraIncomeRecord {
   /** 按比例拆分时的明细 */
   lines?: SalaryAllocationLine[]
   observation_amount?: number
+  /** 全部进快乐基金时记入哪一口袋 */
+  wallet?: FunFundWallet
+  /** 金额已含在口袋真实余额里；撤销只删记录，不再扣钱包 */
+  cash_settled?: boolean
   created_at: string
 }
 
@@ -427,6 +518,14 @@ export interface FunFundCarryoverRecord {
   to_parents?: number
   to_travel?: number
   to_fun?: number
+  created_at: string
+}
+
+/** 安全基金手工存取。正数存入应急备用金，负数取出。工资划入不进这张表。 */
+export interface SafetyFundEntry {
+  id: string
+  amount: number
+  note: string
   created_at: string
 }
 
@@ -453,6 +552,8 @@ export interface SalaryState {
   carryover_history: FunFundCarryoverRecord[]
   /** 快乐基金订阅实扣记录 */
   fun_fund_charge_history: FunFundChargePayment[]
+  /** 安全基金手工存取，可增删改 */
+  safety_fund_entries: SafetyFundEntry[]
   /** 上次标记汇出时间 ISO */
   last_remit_at: string | null
 }

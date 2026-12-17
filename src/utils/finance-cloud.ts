@@ -1,10 +1,10 @@
 /**
- * GitHub 云仓同步：仓库内 `public/pbfc-finance/`（index + 各领域文件）。
- * 开发/预览态经 Vite `/api/finance-cloud` 读写整份信封；
- * 静态托管则先读 `/pbfc-finance/index.json` 再拼接各领域文件。
+ * 云端账本同步：优先经 `/api/finance-cloud` 读写整份信封；
+ * 旧静态托管则先读 `/pbfc-finance/index.json` 再拼接各领域文件。
  */
 
 import dayjs from 'dayjs'
+import { apiFetch, ApiError, readApiError } from '@/utils/api'
 
 export const FINANCE_CLOUD_DIR = 'public/pbfc-finance'
 export const FINANCE_CLOUD_STAMP_KEY = 'pbfc-cloud-at'
@@ -41,30 +41,10 @@ export interface FinanceCloudBackup {
   data: unknown
 }
 
-interface FinanceCloudIndex {
-  version: 1
-  exported_at: string
-  key?: string
-  source?: string
-  parts: string[]
-}
-
 function isBackup(raw: unknown): raw is FinanceCloudBackup {
   if (!raw || typeof raw !== 'object') return false
   const o = raw as Record<string, unknown>
   return o.version === 1 && typeof o.exported_at === 'string' && !!o.data
-}
-
-function isIndex(raw: unknown): raw is FinanceCloudIndex {
-  if (!raw || typeof raw !== 'object') return false
-  const o = raw as Record<string, unknown>
-  return (
-    o.version === 1 &&
-    typeof o.exported_at === 'string' &&
-    Array.isArray(o.parts) &&
-    o.parts.length > 0 &&
-    o.parts.every((part) => typeof part === 'string' && /^[a-z0-9_]+$/i.test(part))
-  )
 }
 
 function normalizeBackup(json: unknown): FinanceCloudBackup | null {
@@ -82,86 +62,49 @@ function normalizeBackup(json: unknown): FinanceCloudBackup | null {
   return null
 }
 
-async function fetchBackupUrl(url: string): Promise<FinanceCloudBackup | null> {
+async function fetchBackupUrl(
+  url: string,
+  authenticated = false,
+): Promise<FinanceCloudBackup | null> {
   try {
-    const res = await fetch(url, { cache: 'no-store' })
+    const res = authenticated
+      ? await apiFetch(url, { cache: 'no-store' })
+      : await fetch(url, { cache: 'no-store' })
+    if (authenticated && res.status === 401) {
+      throw await readApiError(res)
+    }
     if (!res.ok) return null
     return normalizeBackup((await res.json()) as unknown)
-  } catch {
+  } catch (error) {
+    if (authenticated && error instanceof ApiError && error.status === 401) throw error
     return null
   }
 }
 
 /**
- * 读取拆分目录。index 不存在返回 null（可再试旧单文件）；
- * index 在但领域文件拼不齐返回 incomplete，避免用残缺或过期单文件覆盖本地。
+ * 读取服务端账本。
+ *
+ * 登录后只认 Spring Boot / 旧 Node BFF 的 API；不再回退到
+ * public/pbfc-finance 静态种子，否则开发机上会用一份旧账本覆盖
+ * LocalStorage 里比它新的数据。静态目录只在构建期生成种子，
+ * 不参与运行时回退。
  */
-async function fetchSplitCloud(): Promise<FinanceCloudBackup | null | 'incomplete'> {
-  const stamp = Date.now()
-  let index: FinanceCloudIndex
-  try {
-    const res = await fetch(`/pbfc-finance/index.json?t=${stamp}`, { cache: 'no-store' })
-    if (res.status === 404) return null
-    if (!res.ok) return 'incomplete'
-    const json = (await res.json()) as unknown
-    if (!isIndex(json)) return 'incomplete'
-    index = json
-  } catch {
-    return null
-  }
-
-  try {
-    const entries = await Promise.all(
-      index.parts.map(async (part) => {
-        const res = await fetch(`/pbfc-finance/${part}.json?t=${stamp}`, { cache: 'no-store' })
-        if (!res.ok) return null
-        const json = (await res.json()) as unknown
-        if (!json || typeof json !== 'object' || Array.isArray(json)) return null
-        return [part, json] as const
-      }),
-    )
-    if (entries.some((entry) => entry == null)) return 'incomplete'
-    const data: Record<string, unknown> = {}
-    for (const entry of entries) {
-      if (!entry) return 'incomplete'
-      data[entry[0]] = entry[1]
-    }
-    return {
-      version: 1,
-      exported_at: index.exported_at,
-      key: 'pbfc-finance',
-      ...(typeof index.source === 'string' ? { source: index.source } : {}),
-      data,
-    }
-  } catch {
-    return 'incomplete'
-  }
-}
-
-/** 读取仓库云仓（优先 API 拼装结果，再读拆分目录，最后才读旧单文件） */
 export async function fetchFinanceCloud(): Promise<FinanceCloudBackup | null> {
-  const fromApi = await fetchBackupUrl('/api/finance-cloud')
-  if (fromApi) return fromApi
-
-  const split = await fetchSplitCloud()
-  if (split === 'incomplete') return null
-  if (split) return split
-
-  return fetchBackupUrl(`/pbfc-finance.json?t=${Date.now()}`)
+  return fetchBackupUrl('/api/finance-cloud', true)
 }
 
-/** 写入仓库目录（仅开发/预览中间件可用） */
+/** 写入云端（Spring Boot 或旧 Node BFF） */
 export async function pushFinanceCloud(backup: FinanceCloudBackup): Promise<void> {
-  const res = await fetch('/api/finance-cloud', {
+  const res = await apiFetch('/api/finance-cloud', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json;charset=utf-8' },
     body: `${JSON.stringify(backup, null, 2)}\n`,
   })
   if (!res.ok) {
-    const text = await res.text().catch(() => '')
+    const error = await readApiError(res)
     throw new Error(
-      text ||
-        `写入仓库失败 (${res.status})。请确认在 pnpm dev 下运行，或改用「导出备份」后手动覆盖 ${FINANCE_CLOUD_DIR}/`,
+      error.message ||
+        `写入云端失败 (${res.status})。请确认后端 /api/finance-cloud 可用，或改用「导出备份」后手动恢复。`,
     )
   }
 }

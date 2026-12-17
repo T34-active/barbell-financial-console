@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormulaTooltip from '@/components/accounts/FormulaTooltip.vue'
+import StockHoldingCard from '@/components/accounts/StockHoldingCard.vue'
 import { useFinanceStore } from '@/stores/finance'
 import { useFinanceFormat } from '@/composables/useFinanceFormat'
 import { quoteToneClass } from '@/composables/useQuoteColor'
@@ -171,7 +172,6 @@ watch(stockQuery, (query) => {
 })
 
 const stockReady = computed(() => stockLookup.value != null)
-
 const stockLookupHint = computed(() => {
   const hit = stockLookup.value
   if (!hit) return ''
@@ -196,7 +196,7 @@ async function saveAddStock() {
         regularPrice = live.regular_price
       }
     } catch {
-      /* 候选已选中，现价失败仍可按持仓价入账 */
+      /* fallback to cost price */
     }
     const name = stockForm.value.name.trim() || selected.name
     store.upsertStock({
@@ -222,15 +222,11 @@ async function saveAddStock() {
 
 async function removeStock(stock: UsStockHolding) {
   try {
-    await ElMessageBox.confirm(
-      `确定删除 ${stock.symbol}（${stock.name}）？将从美股池移除，不可恢复。`,
-      '删除美股持仓',
-      {
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
+    await ElMessageBox.confirm(`确定删除 ${stock.symbol}（${stock.name}）？`, '删除美股持仓', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
     store.removeAccount('us_stock_pool', stock.id)
     ElMessage.success(`已删除 ${stock.symbol}`)
   } catch {
@@ -291,9 +287,7 @@ function saveTopUpStock() {
   try {
     store.addToStockHolding(stock.id, topUpShares.value, topUpPrice.value)
     topUpVisible.value = false
-    ElMessage.success(
-      `${stock.symbol} 已补仓至 ${preview.shares} 股，持仓价 ${formatMoney(preview.cost_price, 'USD')}，扣现金 ${formatMoney(preview.buy_amount, 'USD')}`,
-    )
+    ElMessage.success(`${stock.symbol} 已补仓至 ${preview.shares} 股`)
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
   }
@@ -343,286 +337,176 @@ function stockSessionText(stock: UsStockHolding) {
 </script>
 
 <template>
-  <section class="space-y-3">
-    <div class="panel space-y-4 px-4 py-5 md:px-5">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="min-w-0">
-          <h2 class="text-base font-semibold">美股持仓</h2>
-          <p class="mt-1 text-xs text-ink-muted">
-            已入账的港币、美元现金计入美股池，并按全局汇率互折。补仓按成交额扣美元现金，并摊薄持仓价。现价与股息率可一并拉取。
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <el-button type="primary" plain @click="openAddStock">新增持仓</el-button>
-          <el-button plain @click="openEditCash">修改现金</el-button>
-          <el-button :loading="quoteRefreshing" @click="refreshQuotes">拉取现价/股息</el-button>
-        </div>
+  <section class="space-y-12">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h2 class="section-title">美股池</h2>
+      <div class="flex flex-wrap gap-3">
+        <el-button :loading="quoteRefreshing" @click="refreshQuotes">拉取现价</el-button>
+        <el-button @click="openEditCash">修改现金</el-button>
+        <el-button type="primary" @click="openAddStock">新增持仓</el-button>
+      </div>
+    </div>
+
+    <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+      <div class="space-y-1">
+        <p class="text-[14px] text-ink-muted">
+          <FormulaTooltip>
+            美股池合计
+            <template #content>
+              <p>
+                持仓 {{ moneyInBase(usHoldingPnl.market, 'USD') }} + 现金
+                {{ money(store.usBrokerCashValue) }}
+              </p>
+            </template>
+          </FormulaTooltip>
+        </p>
+        <p class="stat-num text-[24px] font-semibold text-ink">{{ money(store.usStockValue) }}</p>
       </div>
 
-      <div
-        class="grid gap-5 border-t border-surface-line pt-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(17rem,0.85fr)] lg:gap-8"
-      >
-        <div class="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4 lg:grid-cols-2">
-          <div class="min-w-0">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                成本合计
-                <template #content>
-                  <p>成本合计 = Σ 数量 × 持仓价</p>
-                  <p class="font-mono">{{ formatMoney(usHoldingPnl.cost, 'USD') }}</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 text-sm font-semibold">
-              {{ formatMoney(usHoldingPnl.cost, 'USD') }}
-            </p>
-          </div>
-          <div class="min-w-0">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                市值合计
-                <template #content>
-                  <p>市值合计 = Σ 数量 × 现价</p>
-                  <p class="font-mono">{{ formatMoney(usHoldingPnl.market, 'USD') }}</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 text-sm font-semibold">
-              {{ formatMoney(usHoldingPnl.market, 'USD') }}
-            </p>
-            <p class="mt-0.5 text-ink-muted">≈ {{ moneyInBase(usHoldingPnl.market, 'USD') }}</p>
-          </div>
-          <div class="min-w-0">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                持仓盈亏
-                <template #content>
-                  <p>持仓盈亏 = 市值合计 − 成本合计</p>
-                  <p class="font-mono">
-                    {{ formatMoney(usHoldingPnl.market, 'USD') }} −
-                    {{ formatMoney(usHoldingPnl.cost, 'USD') }} =
-                    {{ usHoldingPnl.pnl >= 0 ? '+' : '' }}{{ formatMoney(usHoldingPnl.pnl, 'USD') }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p
-              class="stat-num mt-0.5 text-sm font-semibold"
-              :class="quoteToneClass(usHoldingPnl.pnl)"
-            >
-              {{ usHoldingPnl.pnl >= 0 ? '+' : '' }}{{ formatMoney(usHoldingPnl.pnl, 'USD') }}
-            </p>
-          </div>
-          <div class="min-w-0">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                盈亏比例
-                <template #content>
-                  <p>盈亏比例 = 持仓盈亏 ÷ 成本合计</p>
-                  <p class="font-mono">
-                    {{ usHoldingPnl.pnl >= 0 ? '+' : '' }}{{ formatMoney(usHoldingPnl.pnl, 'USD') }} ÷
-                    {{ formatMoney(usHoldingPnl.cost, 'USD') }} =
-                    {{ usHoldingPnl.rate >= 0 ? '+' : '' }}{{ formatPercent(usHoldingPnl.rate) }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p
-              class="stat-num mt-0.5 text-sm font-semibold"
-              :class="quoteToneClass(usHoldingPnl.rate)"
-            >
-              {{ usHoldingPnl.rate >= 0 ? '+' : '' }}{{ formatPercent(usHoldingPnl.rate) }}
-            </p>
-          </div>
-        </div>
-
-        <div class="space-y-3 border-t border-surface-line pt-4 text-xs lg:border-t-0 lg:pt-0">
-          <div class="flex items-start justify-between gap-3">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                港币现金
-                <template #content>
-                  <p>港币现金按全局 USD/HKD 折成美元，对照可买美股的购买力。</p>
-                  <p class="font-mono">
-                    {{ formatMoney(brokerCash.hkd, 'HKD') }} ÷ {{ usdHkdRate.toFixed(4) }} =
-                    {{ formatMoney(cashFx.hkdAsUsd, 'USD') }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <div class="min-w-0 text-right">
-              <p class="stat-num text-sm font-semibold">
-                {{ formatMoney(brokerCash.hkd, 'HKD') }}
-              </p>
-              <p class="mt-0.5 text-ink-muted">≈ {{ formatMoney(cashFx.hkdAsUsd, 'USD') }}</p>
-              <p v-if="showCashBaseLine" class="mt-0.5 text-ink-muted">
-                ≈ {{ moneyInBase(brokerCash.hkd, 'HKD') }}
-              </p>
-            </div>
-          </div>
-          <div class="flex items-start justify-between gap-3">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                美元现金
-                <template #content>
-                  <p>美元现金按全局 USD/HKD 折成港币。</p>
-                  <p class="font-mono">
-                    {{ formatMoney(brokerCash.usd, 'USD') }} × {{ usdHkdRate.toFixed(4) }} =
-                    {{ formatMoney(cashFx.usdAsHkd, 'HKD') }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <div class="min-w-0 text-right">
-              <p class="stat-num text-sm font-semibold">
-                {{ formatMoney(brokerCash.usd, 'USD') }}
-              </p>
-              <p class="mt-0.5 text-ink-muted">≈ {{ formatMoney(cashFx.usdAsHkd, 'HKD') }}</p>
-              <p v-if="showCashBaseLine" class="mt-0.5 text-ink-muted">
-                ≈ {{ moneyInBase(brokerCash.usd, 'USD') }}
-              </p>
-            </div>
-          </div>
-          <div class="flex items-start justify-between gap-3">
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                现金合计
-                <template #content>
-                  <p>现金合计 = 港币折美元 + 美元现金</p>
-                  <p class="font-mono">
-                    {{ formatMoney(cashFx.hkdAsUsd, 'USD') }} +
-                    {{ formatMoney(brokerCash.usd, 'USD') }} =
-                    {{ formatMoney(cashFx.totalUsd, 'USD') }}
-                  </p>
-                  <p>现金合计 = 港币现金 + 美元折港币</p>
-                  <p class="font-mono">
-                    {{ formatMoney(brokerCash.hkd, 'HKD') }} +
-                    {{ formatMoney(cashFx.usdAsHkd, 'HKD') }} =
-                    {{ formatMoney(cashFx.totalHkd, 'HKD') }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <div class="min-w-0 text-right">
-              <p class="stat-num text-sm font-semibold">
-                {{ formatMoney(cashFx.totalUsd, 'USD') }}
-              </p>
-              <p class="mt-0.5 text-ink-muted">≈ {{ formatMoney(cashFx.totalHkd, 'HKD') }}</p>
-              <p v-if="showCashBaseLine" class="mt-0.5 text-ink-muted">
-                ≈ {{ money(store.usBrokerCashValue) }}
-              </p>
-            </div>
-          </div>
-        </div>
+      <div class="space-y-1">
+        <p class="text-[14px] text-ink-muted">
+          <FormulaTooltip>
+            持仓市值
+            <template #content>
+              <p>成本 {{ formatMoney(usHoldingPnl.cost, 'USD') }}</p>
+            </template>
+          </FormulaTooltip>
+        </p>
+        <p class="stat-num text-[24px] font-semibold text-ink">
+          {{ formatMoney(usHoldingPnl.market, 'USD') }}
+        </p>
+        <p class="stat-num text-[14px] text-ink-muted">
+          ≈ {{ moneyInBase(usHoldingPnl.market, 'USD') }}
+        </p>
       </div>
 
-      <div
-        class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-t border-surface-line pt-4 text-xs"
-      >
-        <div class="min-w-0">
-          <p class="text-ink-muted">
-            <FormulaTooltip>
-              美股池合计
-              <template #content>
-                <p>美股池合计 = 持仓市值 + 港币现金 + 美元现金（都折成基准币）</p>
-                <p class="font-mono">
-                  市值 {{ moneyInBase(usHoldingPnl.market, 'USD') }} + 现金
-                  {{ money(store.usBrokerCashValue) }} =
-                  {{ money(store.usStockValue) }}
-                </p>
-              </template>
-            </FormulaTooltip>
-          </p>
-          <p class="mt-0.5 text-ink-muted">
-            持仓 {{ moneyInBase(usHoldingPnl.market, 'USD') }} + 现金
-            {{ money(store.usBrokerCashValue) }}
-          </p>
-        </div>
-        <p class="stat-num text-base font-semibold sm:text-lg">
-          {{ money(store.usStockValue) }}
+      <div class="space-y-1">
+        <p class="text-[14px] text-ink-muted">
+          <FormulaTooltip>
+            持仓盈亏
+            <template #content>
+              <p>
+                {{ formatMoney(usHoldingPnl.market, 'USD') }} −
+                {{ formatMoney(usHoldingPnl.cost, 'USD') }}
+              </p>
+            </template>
+          </FormulaTooltip>
+        </p>
+        <p class="stat-num text-[24px] font-semibold" :class="quoteToneClass(usHoldingPnl.pnl)">
+          {{ usHoldingPnl.pnl >= 0 ? '+' : '' }}{{ formatMoney(usHoldingPnl.pnl, 'USD') }}
+        </p>
+        <p class="stat-num text-[14px]" :class="quoteToneClass(usHoldingPnl.rate)">
+          {{ usHoldingPnl.rate >= 0 ? '+' : '' }}{{ formatPercent(usHoldingPnl.rate) }}
+        </p>
+      </div>
+
+      <div class="space-y-1">
+        <p class="text-[14px] text-ink-muted">
+          <FormulaTooltip>
+            券商现金
+            <template #content>
+              <p>港币 {{ formatMoney(brokerCash.hkd, 'HKD') }} (÷ {{ usdHkdRate.toFixed(4) }})</p>
+              <p>美元 {{ formatMoney(brokerCash.usd, 'USD') }}</p>
+            </template>
+          </FormulaTooltip>
+        </p>
+        <p class="stat-num text-[24px] font-semibold text-ink">
+          {{ formatMoney(cashFx.totalUsd, 'USD') }}
+        </p>
+        <p class="stat-num text-[14px] text-ink-muted">
+          {{ formatMoney(brokerCash.hkd, 'HKD') }} · {{ formatMoney(brokerCash.usd, 'USD') }}
         </p>
       </div>
     </div>
 
-    <div class="panel overflow-hidden px-0 py-0 md:px-0">
-      <el-table
-        :data="store.accounts.us_stock_pool"
-        stripe
-        size="small"
-        empty-text="暂无美股持仓，点「新增持仓」添加"
-        class="w-full"
-        @row-click="openEditStock"
-      >
-        <el-table-column label="标的" min-width="160" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div class="min-w-0 py-0.5">
-              <p class="font-mono font-medium">{{ row.symbol }}</p>
-              <p class="truncate text-xs text-ink-muted">{{ row.name }}</p>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="数量" min-width="88" align="right">
-          <template #default="{ row }">
-            <span class="stat-num">{{ row.shares }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="持仓价" min-width="100" align="right">
-          <template #default="{ row }">
-            <span class="stat-num">{{ formatMoney(row.cost_price, 'USD') }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="现价" min-width="120" align="right">
-          <template #default="{ row }">
-            <p class="stat-num">{{ formatMoney(stockMarketPrice(row), 'USD') }}</p>
-            <p v-if="stockSessionText(row)" class="text-[11px] text-ink-muted">
-              {{ stockSessionText(row) }}
-            </p>
-            <p v-if="row.price_updated_at" class="text-[11px] text-ink-muted">
-              {{ formatBeijingDateTime(row.price_updated_at) }}
-            </p>
-          </template>
-        </el-table-column>
-        <el-table-column label="市值" min-width="110" align="right">
-          <template #default="{ row }">
-            <span class="stat-num">{{ formatMoney(stockMarketValue(row), 'USD') }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="成本" min-width="110" align="right">
-          <template #default="{ row }">
-            <span class="stat-num">{{ formatMoney(stockCostBasis(row), 'USD') }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="盈亏" min-width="140" align="right">
-          <template #default="{ row }">
-            <span class="stat-num" :class="quoteToneClass(stockRowPnl(row))">
-              {{ stockRowPnl(row) >= 0 ? '+' : '' }}{{ formatMoney(stockRowPnl(row), 'USD') }}
-              （{{ formatPercent(stockRowPnlRate(row)) }}）
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="股息" min-width="88" align="right">
-          <template #default="{ row }">
-            <span v-if="row.est_div_yield != null && row.est_div_yield >= 0" class="text-safe">
-              {{ formatPercent(row.est_div_yield) }}
-            </span>
-            <span v-else class="text-ink-muted">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click.stop="openTopUpStock(row)">
+    <div class="grid gap-6 lg:hidden">
+      <StockHoldingCard
+        v-for="row in store.accounts.us_stock_pool"
+        :key="row.id"
+        :stock="row"
+        editable
+        removable
+        @top-up="openTopUpStock(row)"
+        @edit="openEditStock(row)"
+        @remove="removeStock(row)"
+      />
+    </div>
+
+    <el-table
+      :data="store.accounts.us_stock_pool"
+      empty-text="暂无持仓"
+      class="hidden w-full lg:block"
+      @row-click="openEditStock"
+    >
+      <el-table-column label="标的" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">
+          <p class="font-mono font-medium text-ink">{{ row.symbol }}</p>
+          <p class="truncate text-[14px] text-ink-muted">{{ row.name }}</p>
+        </template>
+      </el-table-column>
+      <el-table-column label="数量" min-width="96" align="right">
+        <template #default="{ row }">
+          <span class="stat-num">{{ row.shares }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="持仓价" min-width="108" align="right">
+        <template #default="{ row }">
+          <span class="stat-num">{{ formatMoney(row.cost_price, 'USD') }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="现价" min-width="136" align="right">
+        <template #default="{ row }">
+          <p class="stat-num">{{ formatMoney(stockMarketPrice(row as UsStockHolding), 'USD') }}</p>
+          <p v-if="stockSessionText(row as UsStockHolding)" class="text-[14px] text-ink-muted">
+            {{ stockSessionText(row as UsStockHolding) }}
+          </p>
+          <p v-if="row.price_updated_at" class="stat-num text-[14px] text-ink-muted">
+            {{ formatBeijingDateTime(row.price_updated_at) }}
+          </p>
+        </template>
+      </el-table-column>
+      <el-table-column label="市值" min-width="116" align="right">
+        <template #default="{ row }">
+          <span class="stat-num">
+            {{ formatMoney(stockMarketValue(row as UsStockHolding), 'USD') }}
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column label="盈亏" min-width="160" align="right">
+        <template #default="{ row }">
+          <span class="stat-num" :class="quoteToneClass(stockRowPnl(row as UsStockHolding))">
+            {{ stockRowPnl(row as UsStockHolding) >= 0 ? '+' : ''
+            }}{{ formatMoney(stockRowPnl(row as UsStockHolding), 'USD') }} ({{
+              formatPercent(stockRowPnlRate(row as UsStockHolding))
+            }})
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column label="股息" min-width="88" align="right">
+        <template #default="{ row }">
+          <span class="stat-num text-ink-muted">
+            {{
+              row.est_div_yield != null && row.est_div_yield >= 0
+                ? formatPercent(row.est_div_yield)
+                : '—'
+            }}
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="176" fixed="right">
+        <template #default="{ row }">
+          <div class="intent-actions flex items-center gap-1">
+            <el-button link type="primary" @click.stop="openTopUpStock(row as UsStockHolding)">
               补仓
             </el-button>
-            <el-button link type="primary" size="small" @click.stop="openEditStock(row)">
-              修改
-            </el-button>
-            <el-button link type="danger" size="small" @click.stop="removeStock(row)">
+            <el-button link @click.stop="openEditStock(row as UsStockHolding)">修改</el-button>
+            <el-button link type="danger" @click.stop="removeStock(row as UsStockHolding)">
               删除
             </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
+          </div>
+        </template>
+      </el-table-column>
+    </el-table>
 
     <el-dialog
       v-model="addStockVisible"
@@ -631,16 +515,16 @@ function stockSessionText(stock: UsStockHolding) {
       class="max-w-md"
       destroy-on-close
     >
-      <div class="space-y-4">
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">搜索美股</label>
+      <div class="space-y-5">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">搜索标的</label>
           <el-autocomplete
             v-model="stockQuery"
             :fetch-suggestions="queryStockSuggestions"
             :debounce="300"
             :trigger-on-focus="false"
             highlight-first-item
-            placeholder="代码或名称，如 AAPL / 苹果"
+            placeholder="AAPL / 苹果"
             class="w-full!"
             @select="onStockSuggestSelect"
           >
@@ -651,16 +535,15 @@ function stockSessionText(stock: UsStockHolding) {
               </div>
             </template>
           </el-autocomplete>
-          <p v-if="stockLookingUp" class="mt-1 text-xs text-ink-muted">正在搜索…</p>
-          <p v-else-if="stockLookup" class="mt-1 text-xs text-safe">已选 {{ stockLookupHint }}</p>
-          <p v-else class="mt-1 text-xs text-ink-muted">输入后从候选里点选，方向键 + 回车也可</p>
+          <p v-if="stockLookingUp" class="text-[14px] text-ink-muted">搜索中…</p>
+          <p v-else-if="stockLookup" class="text-[14px] text-accent">{{ stockLookupHint }}</p>
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">名称（可改）</label>
-          <el-input v-model="stockForm.name" placeholder="选中候选后自动填入" maxlength="48" />
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">名称</label>
+          <el-input v-model="stockForm.name" maxlength="48" />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">数量（股）</label>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">数量 (股)</label>
           <el-input-number
             v-model="stockForm.shares"
             :min="0.0001"
@@ -670,11 +553,10 @@ function stockSessionText(stock: UsStockHolding) {
             class="w-full!"
           />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">持仓价（USD）</label>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">持仓价 (USD)</label>
           <AmountInput v-model="stockForm.costPrice" :min="0.01" class="w-full!" />
         </div>
-        <p class="text-xs text-ink-muted">添加后可用「拉取现价/股息」更新市价与股息率。</p>
       </div>
       <template #footer>
         <el-button @click="addStockVisible = false">取消</el-button>
@@ -696,63 +578,37 @@ function stockSessionText(stock: UsStockHolding) {
       class="max-w-md"
       destroy-on-close
     >
-      <template v-if="topUpStock">
-        <p class="mb-4 text-sm text-ink-muted">
-          {{ topUpStock.name }} · 当前 {{ topUpStock.shares }} 股 ×
-          {{ formatMoney(topUpStock.cost_price, 'USD') }}。成交额从美元现金扣除。
+      <div v-if="topUpStock" class="space-y-5">
+        <p class="stat-num text-[14px] text-ink-muted">
+          {{ topUpStock.name }} · {{ topUpStock.shares }} 股 ×
+          {{ formatMoney(topUpStock.cost_price, 'USD') }}
         </p>
-        <div class="space-y-4">
-          <div>
-            <label class="mb-1 block text-xs text-ink-muted">买入数量（股）</label>
-            <el-input-number
-              v-model="topUpShares"
-              :min="0"
-              :step="1"
-              :precision="4"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs text-ink-muted">成交价（USD）</label>
-            <AmountInput v-model="topUpPrice" :min="0.01" class="w-full!" />
-          </div>
-          <p v-if="topUpPreview" class="text-sm">
-            <FormulaTooltip>
-              补仓后 {{ topUpPreview.shares }} 股 · 持仓价
-              {{ formatMoney(topUpPreview.cost_price, 'USD') }}
-              <template #content>
-                <p>新持仓价 = (原数量 × 原持仓价 + 买入数量 × 成交价) / 新数量</p>
-                <p class="font-mono">
-                  ({{ topUpStock.shares }} × {{ formatMoney(topUpStock.cost_price, 'USD') }} +
-                  {{ topUpShares }} × {{ formatMoney(topUpPrice, 'USD') }}) /
-                  {{ topUpPreview.shares }} =
-                  {{ formatMoney(topUpPreview.cost_price, 'USD') }}
-                </p>
-                <p>本次成交额 {{ formatMoney(topUpPreview.buy_amount, 'USD') }}</p>
-                <p>
-                  美元现金 {{ formatMoney(brokerCash.usd, 'USD') }} −
-                  {{ formatMoney(topUpPreview.buy_amount, 'USD') }} =
-                  {{ formatMoney(topUpUsdAfter ?? 0, 'USD') }}
-                </p>
-              </template>
-            </FormulaTooltip>
-          </p>
-          <p
-            v-if="topUpPreview"
-            class="text-xs"
-            :class="topUpCashShort ? 'text-alert' : 'text-ink-muted'"
-          >
-            扣现金 {{ formatMoney(topUpPreview.buy_amount, 'USD') }} · 美元现金
-            {{ formatMoney(brokerCash.usd, 'USD') }}
-            →
-            {{ formatMoney(topUpUsdAfter ?? 0, 'USD') }}
-            <template v-if="topUpCashShort">（不足）</template>
-          </p>
-          <p v-else class="text-xs text-ink-muted">填写买入数量和成交价后显示新持仓价。</p>
-          <p class="text-xs text-ink-muted">和券商持仓价差一分时，保存后用「修改」按 App 改。</p>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">买入数量 (股)</label>
+          <el-input-number
+            v-model="topUpShares"
+            :min="0"
+            :step="1"
+            :precision="4"
+            controls-position="right"
+            class="w-full!"
+          />
         </div>
-      </template>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">成交价 (USD)</label>
+          <AmountInput v-model="topUpPrice" :min="0.01" class="w-full!" />
+        </div>
+        <div v-if="topUpPreview" class="space-y-2 text-[14px]">
+          <p class="stat-num text-ink">
+            {{ topUpPreview.shares }} 股 · 均价 {{ formatMoney(topUpPreview.cost_price, 'USD') }}
+          </p>
+          <p class="stat-num" :class="topUpCashShort ? 'text-alert' : 'text-ink-muted'">
+            扣现金 {{ formatMoney(topUpPreview.buy_amount, 'USD') }} · 剩余
+            {{ formatMoney(topUpUsdAfter ?? 0, 'USD') }}
+            <template v-if="topUpCashShort">(不足)</template>
+          </p>
+        </div>
+      </div>
       <template #footer>
         <el-button @click="topUpVisible = false">取消</el-button>
         <el-button
@@ -772,34 +628,26 @@ function stockSessionText(stock: UsStockHolding) {
       class="max-w-md"
       destroy-on-close
     >
-      <p class="mb-4 text-sm text-ink-muted">
-        按券商 App 里还没买成股票的余额填写。补仓会自动扣美元现金；换汇或入金后再改这两笔。
-      </p>
-      <div class="space-y-4">
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">港币现金（HKD）</label>
+      <div class="space-y-5">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">港币现金 (HKD)</label>
           <AmountInput v-model="cashHkd" :min="0" class="w-full!" />
-          <p class="mt-1 text-xs text-ink-muted">
+          <p class="stat-num text-[14px] text-ink-muted">
             ≈ {{ formatMoney(cashDraftFx.hkdAsUsd, 'USD') }}
-            <template v-if="showCashBaseLine">
-              · {{ moneyInBase(cashHkd, 'HKD') }}
-            </template>
+            <template v-if="showCashBaseLine">· {{ moneyInBase(cashHkd, 'HKD') }}</template>
           </p>
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">美元现金（USD）</label>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">美元现金 (USD)</label>
           <AmountInput v-model="cashUsd" :min="0" class="w-full!" />
-          <p class="mt-1 text-xs text-ink-muted">
+          <p class="stat-num text-[14px] text-ink-muted">
             ≈ {{ formatMoney(cashDraftFx.usdAsHkd, 'HKD') }}
-            <template v-if="showCashBaseLine">
-              · {{ moneyInBase(cashUsd, 'USD') }}
-            </template>
+            <template v-if="showCashBaseLine">· {{ moneyInBase(cashUsd, 'USD') }}</template>
           </p>
         </div>
-        <p class="text-xs text-ink-muted">
-          现金合计 {{ formatMoney(cashDraftFx.totalUsd, 'USD') }} ·
+        <p class="stat-num text-[14px] text-ink">
+          合计 {{ formatMoney(cashDraftFx.totalUsd, 'USD') }} ·
           {{ formatMoney(cashDraftFx.totalHkd, 'HKD') }}
-          <template v-if="showCashBaseLine"> · {{ money(cashDraftFx.totalBase) }}</template>
         </p>
       </div>
       <template #footer>
@@ -815,30 +663,23 @@ function stockSessionText(stock: UsStockHolding) {
       class="max-w-md"
       destroy-on-close
     >
-      <template v-if="editingStock">
-        <p class="mb-4 text-sm text-ink-muted">
-          {{ editingStock.name }} · 仅可改数量与持仓价；现价
-          {{ formatMoney(editingStock.market_price ?? editingStock.cost_price, 'USD') }}
-          （行情）
-        </p>
-        <div class="space-y-4">
-          <div>
-            <label class="mb-1 block text-xs text-ink-muted">数量（股）</label>
-            <el-input-number
-              v-model="editShares"
-              :min="0.0001"
-              :step="1"
-              :precision="4"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs text-ink-muted">持仓价（USD）</label>
-            <AmountInput v-model="editCostPrice" :min="0.01" class="w-full!" />
-          </div>
+      <div v-if="editingStock" class="space-y-5">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">数量 (股)</label>
+          <el-input-number
+            v-model="editShares"
+            :min="0.0001"
+            :step="1"
+            :precision="4"
+            controls-position="right"
+            class="w-full!"
+          />
         </div>
-      </template>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">持仓价 (USD)</label>
+          <AmountInput v-model="editCostPrice" :min="0.01" class="w-full!" />
+        </div>
+      </div>
       <template #footer>
         <el-button @click="editDialogVisible = false">取消</el-button>
         <el-button type="primary" @click="saveEditStock">保存</el-button>

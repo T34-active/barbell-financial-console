@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import dayjs from 'dayjs'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import PoolAccountCard from '@/components/accounts/PoolAccountCard.vue'
 import LoanPanel from '../components/LoanPanel.vue'
 import { useFinanceStore } from '@/stores/finance'
-import { formatMoney, formatPercent } from '@/utils/currency'
-import { formatBeijingDateTime } from '@/utils/datetime'
+import { formatMoney } from '@/utils/currency'
 import { div, mul, round } from '@/utils/decimal'
 import type { PoolAccount } from '@/types/finance'
 
@@ -26,18 +26,23 @@ const rmbForm = ref({
   note: '',
 })
 
+function yieldPctDigits(accountId: string | null) {
+  return accountId === 'yulibao' ? 3 : 2
+}
+
 function openAddRmb() {
   rmbEditingId.value = null
   rmbForm.value = { name: '', amount: 0, yieldPct: 0, note: '' }
   rmbDialogVisible.value = true
 }
 
-function openEditRmb(account: PoolAccount) {
+function openRenameRmb(account: PoolAccount) {
   rmbEditingId.value = account.id
+  const digits = yieldPctDigits(account.id)
   rmbForm.value = {
     name: account.name,
     amount: account.amount,
-    yieldPct: round(mul(account.yield_rate ?? 0, 100), 2),
+    yieldPct: round(mul(account.yield_rate ?? 0, 100), digits),
     note: account.note ?? '',
   }
   rmbDialogVisible.value = true
@@ -71,8 +76,6 @@ function saveRmbAccount() {
         name,
         note: rmbForm.value.note.trim() || undefined,
       })
-      store.updatePoolAmount('rmb_pool', editingId, rmbForm.value.amount)
-      savePoolYield(editingId, yieldPct > 0 ? div(yieldPct, 100) : 0)
       ElMessage.success(`已修改 ${name}`)
     } else {
       store.upsertPoolAccount('rmb_pool', {
@@ -94,12 +97,8 @@ function saveRmbAccount() {
 
 async function removeRmb(account: PoolAccount) {
   try {
-    const extra =
-      account.id === 'yulibao'
-        ? '工资里的应急金、种子和观察仓仍留在分桶里，只是这张卡片不再显示。'
-        : ''
     await ElMessageBox.confirm(
-      `确定删除人民币账户「${account.name}」？余额 ${formatMoney(account.amount, account.currency)} 将不再计入资产。${extra}`,
+      `确定删除人民币账户「${account.name}」？余额 ${formatMoney(account.amount, account.currency)} 将不再计入资产。`,
       '删除人民币账户',
       {
         confirmButtonText: '删除',
@@ -114,6 +113,41 @@ async function removeRmb(account: PoolAccount) {
   }
 }
 
+function saveRmbAmount(id: string, amount: number) {
+  store.updatePoolAmount('rmb_pool', id, amount)
+}
+
+function rmbTransferTargets(account: PoolAccount) {
+  return safeRmb.value.filter((item) => item.id !== account.id)
+}
+
+function transferRmb(
+  from: PoolAccount,
+  payload: { toId: string; amount: number; received?: number },
+) {
+  try {
+    const result = store.transferPoolAmount({
+      fromPool: 'rmb_pool',
+      fromId: from.id,
+      toPool: 'rmb_pool',
+      toId: payload.toId,
+      amount: payload.amount,
+      received: payload.received,
+    })
+    const target = store.accounts.rmb_pool.find((item) => item.id === payload.toId)
+    const receivedText =
+      result.fromCurrency === result.toCurrency
+        ? ''
+        : ` → ${formatMoney(result.received, result.toCurrency)}`
+    ElMessage.success(
+      `已从 ${from.name} 转出 ${formatMoney(result.amount, result.fromCurrency)}${receivedText} 到 ${target?.name ?? payload.toId}`,
+    )
+  } catch (error) {
+    if (error instanceof Error) ElMessage.error(error.message)
+    throw error
+  }
+}
+
 function savePoolYield(id: string, yieldRate: number) {
   try {
     if (typeof store.updatePoolYieldRate === 'function') {
@@ -125,103 +159,63 @@ function savePoolYield(id: string, yieldRate: number) {
     if (!(yieldRate >= 0) || yieldRate > 1) {
       throw new Error('年化收益率须在 0%–100% 之间')
     }
-    target.yield_rate = round(yieldRate, 4)
+    target.yield_rate = round(yieldRate, 5)
     target.amount_updated_at = dayjs().toISOString()
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
   }
 }
-
-function yieldText(account: PoolAccount) {
-  const rate = account.yield_rate
-  if (!(rate != null && rate > 0)) return '—'
-  return formatPercent(rate)
-}
-
-function updatedText(account: PoolAccount) {
-  return account.amount_updated_at ? formatBeijingDateTime(account.amount_updated_at) : '—'
-}
 </script>
 
 <template>
-  <section class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <p class="text-xs text-ink-muted">
-        自己填银行或账户名称。按 App 账面改余额；表格方便一眼扫完全部账户。
-      </p>
-      <div class="flex flex-wrap gap-2">
-        <el-button plain @click="loanPanel?.openCreate()">登记借出</el-button>
-        <el-button type="primary" plain @click="openAddRmb">新增人民币账户</el-button>
+  <section class="space-y-12">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h2 class="section-title">人民币安全</h2>
+      <div class="flex flex-wrap gap-3">
+        <el-button @click="loanPanel?.openCreate()">登记借出</el-button>
+        <el-button type="primary" @click="openAddRmb">新增账户</el-button>
       </div>
     </div>
 
-    <div class="panel space-y-3 px-4 py-4 md:px-5">
-      <div class="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <p class="font-medium">人民币安全</p>
-          <p class="mt-0.5 text-xs text-ink-muted">{{ safeRmb.length }} 个账户</p>
-        </div>
-      </div>
-      <el-table
-        :data="safeRmb"
-        stripe
-        size="small"
-        empty-text="暂无人民币账户，点右上角新增"
-        class="w-full"
-        @row-click="openEditRmb"
-      >
-        <el-table-column prop="name" label="账户" min-width="140" show-overflow-tooltip />
-        <el-table-column label="余额" min-width="120" align="right">
-          <template #default="{ row }">
-            <span class="stat-num">{{ formatMoney(row.amount, row.currency) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="年化" min-width="88" align="right">
-          <template #default="{ row }">
-            {{ yieldText(row) }}
-          </template>
-        </el-table-column>
-        <el-table-column label="备注" min-width="140" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ row.note || '—' }}
-          </template>
-        </el-table-column>
-        <el-table-column label="更新" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ updatedText(row) }}
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="132" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click.stop="openEditRmb(row)">
-              修改
-            </el-button>
-            <el-button link type="danger" size="small" @click.stop="removeRmb(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+    <div class="grid gap-6 sm:grid-cols-2">
+      <PoolAccountCard
+        v-for="account in safeRmb"
+        :key="account.id"
+        :account="account"
+        editable
+        editable-yield
+        renamable
+        removable
+        :transfer-targets="rmbTransferTargets(account)"
+        @save-amount="(amount) => saveRmbAmount(account.id, amount)"
+        @save-yield="(rate) => savePoolYield(account.id, rate)"
+        @transfer="(payload) => transferRmb(account, payload)"
+        @rename="openRenameRmb(account)"
+        @remove="removeRmb(account)"
+      />
     </div>
+    <p v-if="!safeRmb.length" class="text-[14px] text-ink-muted">暂无账户</p>
 
     <LoanPanel ref="loanPanel" />
 
     <el-dialog
       v-model="rmbDialogVisible"
-      :title="rmbEditingId ? '修改人民币账户' : '新增人民币账户'"
+      :title="rmbEditingId ? '修改账户' : '新增人民币账户'"
       width="92%"
       class="max-w-md"
       destroy-on-close
     >
-      <div class="space-y-4">
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">银行名称</label>
-          <el-input v-model="rmbForm.name" placeholder="例如：招商银行、余额宝" maxlength="32" />
+      <div class="space-y-5">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">名称</label>
+          <el-input v-model="rmbForm.name" placeholder="招商银行" maxlength="32" />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">余额（CNY）</label>
+        <div v-if="!rmbEditingId" class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">初始余额 (CNY)</label>
           <AmountInput v-model="rmbForm.amount" :min="0" class="w-full!" />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">年化收益率（%，可选）</label>
+        <div v-if="!rmbEditingId" class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">年化 (%)</label>
           <el-input-number
             v-model="rmbForm.yieldPct"
             :min="0"
@@ -232,9 +226,9 @@ function updatedText(account: PoolAccount) {
             class="w-full!"
           />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">备注（可选）</label>
-          <el-input v-model="rmbForm.note" placeholder="可选备注" maxlength="64" />
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">备注</label>
+          <el-input v-model="rmbForm.note" maxlength="64" />
         </div>
       </div>
       <template #footer>

@@ -33,11 +33,8 @@ const dialogVisible = computed({
     destroy-on-close
     class="htx-yield-dialog"
   >
-    <p class="mb-3 text-xs text-ink-muted">
-      北京时间当日 00:00 至 24:00；当前整点对齐 HTX 小时收益，此前倒推、此后复投。
-    </p>
-    <el-table :data="rows" stripe size="small" max-height="70vh" class="w-full">
-      <el-table-column min-width="140">
+    <el-table :data="rows" max-height="65vh" class="w-full">
+      <el-table-column min-width="148">
         <template #header>
           <FormulaTooltip>
             发放时间
@@ -47,53 +44,49 @@ const dialogVisible = computed({
           </FormulaTooltip>
         </template>
         <template #default="{ row }">
-          {{ formatBeijingHourLabel(row.paidAt) }}
+          <span class="stat-num">{{ formatBeijingHourLabel(row.paidAt) }}</span>
         </template>
       </el-table-column>
-      <el-table-column min-width="130" align="right">
+      <el-table-column min-width="148" align="right">
         <template #header>
           <FormulaTooltip>
-            本小时收益
+            小时收益
             <template #content>
               <p>ROUND_UP(当时本金 × 时利率, 8 位)</p>
-              <p>时利率 = 年化 ÷ 8760，先四舍五入到 9 位</p>
+              <p>时利率 = 年化 ÷ 8760</p>
             </template>
           </FormulaTooltip>
         </template>
         <template #default="{ row }">
-          {{ formatMoney(row.interest, 'USDT', { digits: 8 }) }}
+          <span class="stat-num">{{ formatMoney(row.interest, 'USDT', { digits: 8 }) }}</span>
         </template>
       </el-table-column>
-      <el-table-column min-width="130" align="right">
+      <el-table-column min-width="148" align="right">
         <template #header>
           <FormulaTooltip>
-            复投后本金
+            复投本金
             <template #content>
-              <p>复投后本金 = 发放前本金 + 本小时收益</p>
+              <p>发放前本金 + 本小时收益</p>
             </template>
           </FormulaTooltip>
         </template>
         <template #default="{ row }">
-          {{ formatMoney(row.principalAfter, 'USDT', { digits: 8 }) }}
+          <span class="stat-num">{{ formatMoney(row.principalAfter, 'USDT', { digits: 8 }) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态" min-width="80">
+      <el-table-column label="状态" min-width="88" align="right">
         <template #default="{ row }">
-          <span :class="row.credited ? 'text-safe' : 'text-accent'">
+          <span :class="row.credited ? 'text-ink' : 'text-accent'">
             {{ row.credited ? '已到账' : '待发放' }}
           </span>
         </template>
       </el-table-column>
     </el-table>
-    <p class="mt-3 text-sm font-semibold text-safe">
-      <FormulaTooltip>
-        合计
-        <template #content>
-          <p>当日 24 个整点小时收益（含待发放）合计</p>
-        </template>
-      </FormulaTooltip>
-      {{ formatMoney(total, 'USDT', { digits: 8 }) }}
-    </p>
+
+    <div class="mt-6 flex items-center justify-between text-[16px] font-semibold">
+      <span class="text-ink-muted">合计</span>
+      <span class="stat-num text-ink">{{ formatMoney(total, 'USDT', { digits: 8 }) }}</span>
+    </div>
   </el-dialog>
 </template>
 

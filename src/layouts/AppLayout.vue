@@ -1,18 +1,29 @@
 <script setup lang="ts">
+import AppIcon, { type AppIconName } from '@/components/common/AppIcon.vue'
+import DesktopAccountMenu from '@/components/nav/DesktopAccountMenu.vue'
 import GlobalFxBar from '@/components/fx/GlobalFxBar.vue'
 import { useTheme } from '@/composables/useTheme'
+import { useAuthStore } from '@/stores/auth'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
 const { isDark, mode, setMode, toggleDark } = useTheme()
 
 const githubRepoUrl = import.meta.env.VITE_GITHUB_REPO_URL
 
-const navItems = [
-  { name: 'dashboard', label: '总览', icon: 'i-carbon-dashboard', to: '/' },
-  { name: 'accounts', label: '账户', icon: 'i-carbon-wallet', to: '/accounts' },
-  { name: 'salary', label: '工资', icon: 'i-carbon-currency', to: '/salary' },
-  { name: 'settings', label: '设置', icon: 'i-carbon-settings', to: '/settings' },
-] as const
+const mobileNavItems: ReadonlyArray<{
+  name: string
+  label: string
+  icon: AppIconName
+  to: string
+}> = [
+  { name: 'dashboard', label: '总览', icon: 'home', to: '/' },
+  { name: 'accounts', label: '账户', icon: 'wallet', to: '/accounts' },
+  { name: 'salary', label: '工资', icon: 'banknote', to: '/salary' },
+  { name: 'settings', label: '设置', icon: 'settings', to: '/settings' },
+]
 
 function cycleTheme() {
   if (mode.value === 'light') setMode('dark')
@@ -20,107 +31,150 @@ function cycleTheme() {
   else setMode('light')
 }
 
+async function handleLogout() {
+  try {
+    await ElMessageBox.confirm('退出后需要重新登录才能查看账本。', '退出登录', {
+      type: 'warning',
+      confirmButtonText: '退出',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  auth.logout()
+  ElMessage.success('已退出登录')
+  await router.replace({ name: 'login' })
+}
+
 const themeTitle = computed(() => {
   if (mode.value === 'system') return `跟随系统（当前${isDark.value ? '暗' : '亮'}）`
   return mode.value === 'dark' ? '黑夜模式' : '白天模式'
 })
+
+const themeIcon = computed<AppIconName>(() =>
+  mode.value === 'system' ? 'laptop' : isDark.value ? 'moon' : 'sun',
+)
 </script>
 
 <template>
   <div class="page-shell">
-    <header
-      class="sticky top-0 z-40 border-b border-surface-line/80 bg-surface-raised/85 backdrop-blur-md"
-    >
-      <div class="mx-auto flex container items-center justify-between gap-4 px-4 py-3 md:px-6">
-        <RouterLink to="/" class="group flex min-w-0 items-center gap-3">
-          <span
-            class="grid h-9 w-9 place-items-center rounded-lg bg-ink text-surface-raised shadow-sm transition-transform duration-300 group-hover:-rotate-3"
-          >
-            <span class="i-carbon-chart-bar text-lg" />
-          </span>
-          <div class="min-w-0">
-            <p class="truncate font-display text-base font-semibold leading-tight md:text-lg">
-              Personal Barbell
-            </p>
-            <p class="truncate text-xs text-ink-muted">Financial Console</p>
-          </div>
+    <header class="intent-zone sticky top-0 z-40 bg-surface/92 backdrop-blur-md">
+      <div
+        class="mx-auto flex max-w-[1160px] items-center justify-between gap-4 px-6 py-4 lg:px-12"
+      >
+        <RouterLink to="/" class="flex shrink-0 items-center gap-2 whitespace-nowrap text-ink">
+          <AppIcon name="chart-bar" />
+          <span class="text-[18px] font-semibold tracking-[-0.01em]">Personal Barbell</span>
         </RouterLink>
 
-        <div class="flex items-center gap-1 md:gap-2">
-          <nav class="hidden items-center gap-1 md:flex">
-            <RouterLink
-              v-for="item in navItems"
-              :key="item.name"
-              :to="item.to"
-              class="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors"
-              :class="
-                route.matched.some((record) => record.name === item.name)
-                  ? 'bg-surface-tint text-ink font-medium'
-                  : 'text-ink-muted hover:bg-surface-tint/70 hover:text-ink'
-              "
-            >
-              <span :class="item.icon" />
-              {{ item.label }}
-            </RouterLink>
-          </nav>
+        <nav class="hidden items-center gap-2 md:flex lg:gap-6">
+          <RouterLink
+            to="/"
+            class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] px-3 py-2 text-[14px] font-medium transition-colors"
+            :class="
+              route.matched.some((record) => record.name === 'dashboard')
+                ? 'text-ink'
+                : 'text-ink-muted hover:text-ink'
+            "
+          >
+            <AppIcon name="home" />
+            <span>总览</span>
+          </RouterLink>
 
+          <DesktopAccountMenu />
+
+          <RouterLink
+            to="/salary"
+            class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] px-3 py-2 text-[14px] font-medium transition-colors"
+            :class="
+              route.matched.some((record) => record.name === 'salary')
+                ? 'text-ink'
+                : 'text-ink-muted hover:text-ink'
+            "
+          >
+            <AppIcon name="banknote" />
+            <span>工资</span>
+          </RouterLink>
+
+          <RouterLink
+            to="/settings"
+            class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] px-3 py-2 text-[14px] font-medium transition-colors"
+            :class="
+              route.matched.some((record) => record.name === 'settings')
+                ? 'text-ink'
+                : 'text-ink-muted hover:text-ink'
+            "
+          >
+            <AppIcon name="settings" />
+            <span>设置</span>
+          </RouterLink>
+        </nav>
+
+        <div class="intent-actions flex shrink-0 items-center gap-2">
           <a
+            v-if="githubRepoUrl"
             :href="githubRepoUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="grid h-9 w-9 place-items-center rounded-lg border border-surface-line bg-surface-raised text-ink transition-colors hover:bg-surface-tint hover:text-ink"
-            title="GitHub 源码仓库"
-            aria-label="GitHub 源码仓库"
+            class="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
+            title="GitHub"
+            aria-label="GitHub"
           >
-            <span class="i-carbon-logo-github text-base" />
+            <AppIcon name="code" />
           </a>
 
           <button
             type="button"
-            class="grid h-9 w-9 place-items-center rounded-lg border border-surface-line bg-surface-raised text-ink transition-colors hover:bg-surface-tint hover:text-ink"
+            class="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
             :title="themeTitle"
             :aria-label="themeTitle"
             @click="cycleTheme"
             @contextmenu.prevent="toggleDark"
           >
-            <span
-              class="text-base"
-              :class="
-                mode === 'system' ? 'i-carbon-laptop' : isDark ? 'i-carbon-moon' : 'i-carbon-sun'
-              "
-            />
+            <AppIcon :name="themeIcon" />
+          </button>
+
+          <button
+            type="button"
+            class="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
+            :title="`退出登录（${auth.username ?? ''}）`"
+            aria-label="退出登录"
+            @click="handleLogout"
+          >
+            <AppIcon name="logout" />
           </button>
         </div>
       </div>
+
       <GlobalFxBar />
     </header>
 
-    <main class="mx-auto w-full container px-4 py-5 md:px-6 md:py-8">
+    <main class="mx-auto w-full max-w-[1160px] px-6 py-12 md:px-12 md:py-16">
       <slot />
     </main>
 
     <nav
-      class="fixed inset-x-0 bottom-0 z-40 border-t border-surface-line bg-surface-raised/95 backdrop-blur-md md:hidden"
+      class="fixed inset-x-0 bottom-0 z-40 border-t border-surface-line bg-surface/95 backdrop-blur-md md:hidden"
       style="padding-bottom: env(safe-area-inset-bottom)"
     >
-      <div class="mx-auto grid max-w-lg grid-cols-4 gap-1 px-2 py-2">
+      <div class="mx-auto grid max-w-lg grid-cols-4 gap-2 px-4 py-2">
         <RouterLink
-          v-for="item in navItems"
+          v-for="item in mobileNavItems"
           :key="item.name"
           :to="item.to"
-          class="flex flex-col items-center gap-1 rounded-lg px-2 py-2 text-xs transition-colors"
+          class="flex flex-col items-center gap-1 rounded-[8px] px-2 py-2 text-[14px] transition-colors"
           :class="
             route.matched.some((record) => record.name === item.name)
-              ? 'bg-surface-tint text-ink font-medium'
-              : 'text-ink-muted'
+              ? 'font-medium text-ink'
+              : 'font-normal text-ink-muted'
           "
         >
-          <span :class="[item.icon, 'text-lg']" />
-          {{ item.label }}
+          <AppIcon :name="item.icon" />
+          <span>{{ item.label }}</span>
         </RouterLink>
       </div>
     </nav>
 
-    <div class="h-20 md:hidden" />
+    <div class="h-24 md:hidden" />
   </div>
 </template>

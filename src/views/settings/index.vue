@@ -2,14 +2,13 @@
 import dayjs from 'dayjs'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useFinanceStore } from '@/stores/finance'
+import { useAuthStore } from '@/stores/auth'
 import { useTheme, type ThemeMode } from '@/composables/useTheme'
 import { useQuoteColor, type QuoteColorScheme } from '@/composables/useQuoteColor'
-import type { BaseCurrency, FunFundCarryoverRule, SalaryRatios } from '@/types/finance'
-import {
-  FUN_FUND_CARRYOVER_OPTIONS,
-  ratiosAreValid,
-  sumRatios,
-} from '@/utils/salary-allocation'
+import type { BaseCurrency, FunFundCarryoverRule } from '@/types/finance'
+import { FUN_FUND_CARRYOVER_OPTIONS } from '@/utils/salary-allocation'
+import SalaryRatioPanel from './components/SalaryRatioPanel.vue'
+import IncertoContractPanel from './components/IncertoContractPanel.vue'
 import { CURSOR_PRO_CHARGE_ID } from '@/utils/fun-fund-charge'
 import { formatBeijingDateTime } from '@/utils/datetime'
 import { div, mul, round } from '@/utils/decimal'
@@ -17,6 +16,8 @@ import { resolveFearGreedLabel } from '@/utils/fear-greed'
 import FearGreedMeter from '@/components/summary/FearGreedMeter.vue'
 
 const store = useFinanceStore()
+const auth = useAuthStore()
+const router = useRouter()
 const { mode: themeMode, setMode: setThemeMode } = useTheme()
 const { scheme: quoteScheme, setScheme: setQuoteScheme } = useQuoteColor()
 
@@ -52,13 +53,9 @@ async function handleRefreshFx(force = true) {
   fxRefreshing.value = true
   try {
     const result = await store.refreshLiveFxRates(force)
-    if (result.updated) {
-      ElMessage.success(
-        `汇率已更新 · USD/CNH ${result.quotes.usd_cnh} · CNY/HKD ${result.quotes.cny_hkd}`,
-      )
-    } else {
-      ElMessage.info('今日汇率已是最新，无需重复拉取')
-    }
+    ElMessage.success(
+      result.updated ? `汇率已更新 · USD/CNH ${result.quotes.usd_cnh}` : '今日汇率已是最新',
+    )
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
     else ElMessage.error('汇率拉取失败')
@@ -68,10 +65,10 @@ async function handleRefreshFx(force = true) {
 }
 
 function formatFxTime(iso?: string | null) {
-  if (!iso) return '尚未拉取'
+  if (!iso) return '—'
   const d = dayjs(iso)
   if (!d.isValid()) return iso
-  return d.format('YYYY-MM-DD HH:mm')
+  return d.format('MM-DD HH:mm')
 }
 
 const safetyPadTarget = computed({
@@ -100,7 +97,7 @@ async function handleRefreshPe() {
   peRefreshing.value = true
   try {
     const quote = await store.refreshNasdaqPe()
-    ElMessage.success(`纳指 PE 已更新为 ${quote.pe}（${quote.name} · 蛋卷估值）`)
+    ElMessage.success(`纳指 PE 已更新为 ${quote.pe}`)
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
     else ElMessage.error('纳指 PE 拉取失败')
@@ -137,7 +134,7 @@ async function handleRefreshFearGreed() {
   fearGreedRefreshing.value = true
   try {
     const quote = await store.refreshFearGreedIndex()
-    ElMessage.success(`恐贪指数已更新为 ${quote.score}（${quote.rating_zh} · CNN）`)
+    ElMessage.success(`恐贪指数已更新为 ${quote.score}`)
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
     else ElMessage.error('恐贪指数拉取失败')
@@ -198,49 +195,9 @@ const okxYieldPercent = computed({
   set: (value: number) => store.updateRules({ okx_yield_rate: div(value, 100) }),
 })
 
-
-const ratioParents = ref(mul(store.salary.settings.ratios.parents, 100))
-const ratioSafety = ref(mul(store.salary.settings.ratios.safety_pad, 100))
-const ratioUsSeed = ref(mul(store.salary.settings.ratios.us_seed, 100))
-const ratioFun = ref(mul(store.salary.settings.ratios.fun_fund, 100))
-const ratioTravel = ref(mul(store.salary.settings.ratios.travel_fund ?? 0, 100))
-
-watch(
-  () => store.salary.settings.ratios,
-  (ratios) => {
-    ratioParents.value = mul(ratios.parents, 100)
-    ratioSafety.value = mul(ratios.safety_pad, 100)
-    ratioUsSeed.value = mul(ratios.us_seed, 100)
-    ratioFun.value = mul(ratios.fun_fund, 100)
-    ratioTravel.value = mul(ratios.travel_fund ?? 0, 100)
-  },
-  { deep: true },
-)
-
-const draftRatios = computed<SalaryRatios>(() => ({
-  parents: div(ratioParents.value, 100),
-  safety_pad: div(ratioSafety.value, 100),
-  us_seed: div(ratioUsSeed.value, 100),
-  fun_fund: div(ratioFun.value, 100),
-  travel_fund: div(ratioTravel.value, 100),
-}))
-
-const ratioSumPercent = computed(() => round(mul(sumRatios(draftRatios.value), 100), 2))
-
-const ratiosValid = computed(() => ratiosAreValid(draftRatios.value))
-
-function saveRatios() {
-  try {
-    store.updateSalaryRatios(draftRatios.value)
-    ElMessage.success('工资分配比例已保存')
-  } catch (error) {
-    if (error instanceof Error) ElMessage.error(error.message)
-  }
-}
-
 async function handleReset() {
   try {
-    await ElMessageBox.confirm('将清除本地修改并恢复为种子数据，是否继续？', '重置数据', {
+    await ElMessageBox.confirm('清除本地修改并恢复种子数据？', '重置数据', {
       confirmButtonText: '重置',
       cancelButtonText: '取消',
       type: 'warning',
@@ -263,7 +220,7 @@ function handleExportBackup() {
     a.download = `pbfc-backup-${stamp}.json`
     a.click()
     URL.revokeObjectURL(url)
-    ElMessage.success('已导出备份 JSON，请存到网盘或 U 盘')
+    ElMessage.success('已导出备份')
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
   }
@@ -275,9 +232,7 @@ async function handlePushCloud() {
   cloudBusy.value = true
   try {
     const backup = await store.pushToGithubCloud()
-    ElMessage.success(
-      `已写入 public/pbfc-finance/（${backup.exported_at}）。请 git add/commit/push`,
-    )
+    ElMessage.success(`已写入云仓（${backup.exported_at}）`)
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
   } finally {
@@ -288,19 +243,15 @@ async function handlePushCloud() {
 async function handlePullCloud() {
   cloudBusy.value = true
   try {
-    await ElMessageBox.confirm(
-      '将用仓库里的 public/pbfc-finance/ 覆盖当前浏览器 LocalStorage，是否继续？',
-      '从 GitHub 云仓拉取',
-      { confirmButtonText: '覆盖拉取', cancelButtonText: '取消', type: 'warning' },
-    )
+    await ElMessageBox.confirm('用云仓覆盖当前本地数据？', '从云仓拉取', {
+      confirmButtonText: '覆盖拉取',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
     const result = await store.pullFromGithubCloud(true)
-    if (result.applied) {
-      ElMessage.success(`已拉取云仓（${result.cloud.exported_at}），页面数据已更新`)
-    }
+    if (result.applied) ElMessage.success(`已拉取云仓（${result.cloud.exported_at}）`)
   } catch (error) {
-    if (error instanceof Error && error.message) {
-      ElMessage.error(error.message)
-    }
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
   } finally {
     cloudBusy.value = false
   }
@@ -319,196 +270,225 @@ async function handleImportFile(event: Event) {
   if (!file) return
 
   try {
-    await ElMessageBox.confirm(
-      `将用「${file.name}」覆盖当前 LocalStorage 全部财务数据，是否继续？建议先导出一份当前备份。`,
-      '导入备份',
-      {
-        confirmButtonText: '覆盖导入',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
+    await ElMessageBox.confirm(`用「${file.name}」覆盖当前数据？`, '导入备份', {
+      confirmButtonText: '覆盖导入',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
     const text = await file.text()
     store.importBackupJson(text)
-    ElMessage.success('备份已导入并恢复')
+    ElMessage.success('备份已恢复')
   } catch (error) {
-    if (error instanceof Error && error.message) {
-      ElMessage.error(error.message)
-    }
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
   }
+}
+
+const passwordBusy = ref(false)
+const passwordForm = reactive({
+  current: '',
+  next: '',
+  confirm: '',
+})
+
+async function handleChangePassword() {
+  if (passwordForm.next.length < 8) {
+    ElMessage.error('新密码至少 8 位')
+    return
+  }
+  if (passwordForm.next.length > 72) {
+    ElMessage.error('新密码最多 72 位')
+    return
+  }
+  if (passwordForm.next !== passwordForm.confirm) {
+    ElMessage.error('两次输入的新密码不一致')
+    return
+  }
+  if (passwordForm.next === passwordForm.current) {
+    ElMessage.error('新密码不能与当前密码相同')
+    return
+  }
+
+  passwordBusy.value = true
+  try {
+    await auth.changePassword(passwordForm.current, passwordForm.next)
+    passwordForm.current = ''
+    passwordForm.next = ''
+    passwordForm.confirm = ''
+    ElMessage.success('密码已更新，其他设备需重新登录')
+  } catch (error) {
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
+    else ElMessage.error('修改密码失败')
+  } finally {
+    passwordBusy.value = false
+  }
+}
+
+async function handleLogout() {
+  try {
+    await ElMessageBox.confirm('退出后需要重新登录才能查看账本。', '退出登录', {
+      type: 'warning',
+      confirmButtonText: '退出',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  auth.logout()
+  ElMessage.success('已退出登录')
+  await router.replace({ name: 'login' })
 }
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div>
-      <h1 class="section-title">系统设置</h1>
-      <p class="mt-1 text-sm text-ink-muted">计价、规则保险丝、结转策略与分配比例</p>
-    </div>
+  <div class="space-y-16">
+    <h1 class="section-title">设置</h1>
 
-    <div class="grid gap-5 lg:grid-cols-2 lg:items-start">
-      <section class="panel space-y-5 px-4 py-5 md:px-6">
-        <div>
-          <label class="mb-2 block text-sm text-ink-muted">外观</label>
-          <el-radio-group
-            :model-value="themeMode"
-            @update:model-value="(v: ThemeMode) => setThemeMode(v)"
-          >
-            <el-radio-button value="light">白天</el-radio-button>
-            <el-radio-button value="dark">黑夜</el-radio-button>
-            <el-radio-button value="system">跟随系统</el-radio-button>
-          </el-radio-group>
-          <p class="mt-1 text-xs text-ink-muted">顶栏图标也可切换；偏好保存在本机 pbfc-theme</p>
+    <section class="grid gap-12 lg:grid-cols-2">
+      <div class="space-y-8">
+        <h2 class="section-title">偏好与汇率</h2>
+
+        <div class="space-y-6">
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">外观</label>
+            <el-radio-group
+              :model-value="themeMode"
+              @update:model-value="(v) => setThemeMode(v as ThemeMode)"
+            >
+              <el-radio-button value="light">白天</el-radio-button>
+              <el-radio-button value="dark">黑夜</el-radio-button>
+              <el-radio-button value="system">跟随系统</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">涨跌配色</label>
+            <div class="flex flex-wrap items-center gap-4">
+              <el-radio-group
+                :model-value="quoteScheme"
+                @update:model-value="(v) => setQuoteScheme(v as QuoteColorScheme)"
+              >
+                <el-radio-button value="cn">红涨绿跌</el-radio-button>
+                <el-radio-button value="us">绿涨红跌</el-radio-button>
+              </el-radio-group>
+              <span class="stat-num text-[14px]">
+                <span class="text-up">+1.24%</span>
+                <span class="ml-3 text-down">-0.86%</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">基准币种</label>
+            <el-radio-group v-model="baseCurrency">
+              <el-radio-button value="HKD">HKD</el-radio-button>
+              <el-radio-button value="CNY">CNY</el-radio-button>
+              <el-radio-button value="USD">USD</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">汇丰安全红线 (HKD)</label>
+            <AmountInput v-model="safetyLine" :min="0" class="w-full!" />
+          </div>
         </div>
 
-        <div>
-          <label class="mb-2 block text-sm text-ink-muted">涨跌配色</label>
-          <el-radio-group
-            :model-value="quoteScheme"
-            @update:model-value="(v: QuoteColorScheme) => setQuoteScheme(v)"
-          >
-            <el-radio-button value="cn">红涨绿跌</el-radio-button>
-            <el-radio-button value="us">绿涨红跌</el-radio-button>
-          </el-radio-group>
-          <p class="mt-1 text-xs text-ink-muted">
-            A 股惯例红涨绿跌，欧美惯例绿涨红跌；偏好保存在本机 pbfc-quote-color
-          </p>
-          <p class="mt-2 text-xs">
-            预览
-            <span class="ml-1 font-medium text-up">+1.24%</span>
-            <span class="ml-2 font-medium text-down">-0.86%</span>
-          </p>
-        </div>
-
-        <div>
-          <label class="mb-2 block text-sm text-ink-muted">基准币种</label>
-          <el-radio-group v-model="baseCurrency">
-            <el-radio-button value="HKD">HKD</el-radio-button>
-            <el-radio-button value="CNY">CNY</el-radio-button>
-            <el-radio-button value="USD">USD</el-radio-button>
-          </el-radio-group>
-        </div>
-
-        <div>
-          <label class="mb-2 block text-sm text-ink-muted">汇丰安全红线（HKD）</label>
-          <AmountInput v-model="safetyLine" :min="0" class="w-full!" />
-        </div>
-
-        <div class="rounded-lg border border-accent/25 bg-accent-soft/30 px-3 py-3">
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <p class="text-sm font-semibold text-accent">全局实时汇率</p>
-              <p class="mt-1 text-xs text-ink-muted">
-                写入 Pinia / LocalStorage，总览·账户·工资估值全站共用；顶部栏同步显示。 USD/CNH ·
-                CNY/HKD · SGD/HKD · 跨日自动刷新
-              </p>
+        <div class="intent-zone space-y-6 pt-2">
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex items-baseline gap-3">
+              <h3 class="text-[16px] font-semibold text-ink">实时汇率</h3>
+              <span class="stat-num text-[14px] text-ink-muted">
+                {{ formatFxTime(fxLive?.fetched_at) }}
+              </span>
             </div>
             <el-button
-              type="primary"
-              size="small"
+              class="intent-actions"
               :loading="fxRefreshing"
               @click="handleRefreshFx(true)"
             >
-              立即刷新
+              刷新
             </el-button>
           </div>
-          <div class="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-5">
+
+          <div class="grid grid-cols-2 gap-6 sm:grid-cols-4">
             <div>
-              <p class="text-ink-muted">USD / CNH</p>
-              <p class="stat-num mt-0.5 text-base font-semibold">
+              <p class="text-[14px] text-ink-muted">USD/CNH</p>
+              <p class="stat-num mt-1 text-[16px] font-semibold text-ink">
                 {{ fxLive?.usd_cnh?.toFixed(4) ?? '—' }}
               </p>
             </div>
             <div>
-              <p class="text-ink-muted">CNY / HKD</p>
-              <p class="stat-num mt-0.5 text-base font-semibold">
+              <p class="text-[14px] text-ink-muted">CNY/HKD</p>
+              <p class="stat-num mt-1 text-[16px] font-semibold text-ink">
                 {{ fxLive?.cny_hkd?.toFixed(4) ?? '—' }}
               </p>
             </div>
             <div>
-              <p class="text-ink-muted">USD / HKD（交叉）</p>
-              <p class="stat-num mt-0.5 text-base font-semibold">
+              <p class="text-[14px] text-ink-muted">USD/HKD</p>
+              <p class="stat-num mt-1 text-[16px] font-semibold text-ink">
                 {{ fxLive?.usd_hkd?.toFixed(4) ?? '—' }}
               </p>
             </div>
             <div>
-              <p class="text-ink-muted">SGD / HKD</p>
-              <p class="stat-num mt-0.5 text-base font-semibold">
+              <p class="text-[14px] text-ink-muted">SGD/HKD</p>
+              <p class="stat-num mt-1 text-[16px] font-semibold text-ink">
                 {{ fxLive?.sgd_hkd?.toFixed(4) ?? store.settings.fx_to_hkd.SGD.toFixed(4) }}
               </p>
             </div>
-            <div>
-              <p class="text-ink-muted">更新时间</p>
-              <p class="mt-0.5 font-medium">
-                {{ formatFxTime(fxLive?.fetched_at) }}
-              </p>
-              <p class="mt-0.5 text-ink-muted">
-                {{ fxLive ? `${fxLive.as_of} · ${fxLive.source}` : '点击刷新获取' }}
-              </p>
+          </div>
+
+          <div class="grid gap-4 sm:grid-cols-3">
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">CNY → HKD</label>
+              <el-input-number
+                v-model="cnyRate"
+                :min="0.01"
+                :step="0.01"
+                :precision="4"
+                controls-position="right"
+                class="w-full!"
+              />
+            </div>
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">USD → HKD</label>
+              <el-input-number
+                v-model="usdRate"
+                :min="0.01"
+                :step="0.01"
+                :precision="4"
+                controls-position="right"
+                class="w-full!"
+              />
+            </div>
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">SGD → HKD</label>
+              <el-input-number
+                v-model="sgdRate"
+                :min="0.01"
+                :step="0.01"
+                :precision="4"
+                controls-position="right"
+                class="w-full!"
+              />
             </div>
           </div>
         </div>
+      </div>
 
-        <div class="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">1 CNY = ? HKD（可手改）</label>
-            <el-input-number
-              v-model="cnyRate"
-              :min="0.01"
-              :step="0.01"
-              :precision="4"
-              controls-position="right"
-              class="w-full!"
-            />
+      <div class="space-y-8">
+        <h2 class="section-title">规则与估值</h2>
+
+        <div class="grid gap-6 sm:grid-cols-2">
+          <div class="space-y-2 sm:col-span-2">
+            <label class="block text-[14px] text-ink-muted">安全垫目标 (CNY)</label>
+            <AmountInput v-model="safetyPadTarget" :min="0" class="w-full!" />
           </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">1 USD = ? HKD（可手改）</label>
-            <el-input-number
-              v-model="usdRate"
-              :min="0.01"
-              :step="0.01"
-              :precision="4"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">1 SGD = ? HKD（可手改）</label>
-            <el-input-number
-              v-model="sgdRate"
-              :min="0.01"
-              :step="0.01"
-              :precision="4"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-        </div>
-      </section>
 
-      <section class="panel space-y-5 px-4 py-5 md:px-6">
-        <div>
-          <h2 class="text-base font-semibold">规则与保险丝</h2>
-          <p class="mt-1 text-sm text-ink-muted">
-            安全垫目标、快乐基金结转、纳指高估观察仓、估值中枢与恐贪指数
-          </p>
-        </div>
-
-        <div>
-          <label class="mb-2 block text-sm text-ink-muted">安全垫目标 safety_cap（CNY）</label>
-          <AmountInput v-model="safetyPadTarget" :min="0" class="w-full!" />
-        </div>
-
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">HTX 高息阈值（USDT）</label>
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">HTX 阈值 (USDT)</label>
             <AmountInput v-model="htxThreshold" :min="1" :precision="0" class="w-full!" />
-            <p class="mt-1 text-xs text-ink-muted">
-              余额 &lt; 阈值享 10%；≥ 阈值降为 1.5%，触发溢流至 OKX
-            </p>
           </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">OKX 活期年化（%）</label>
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">OKX 年化 (%)</label>
             <el-input-number
               v-model="okxYieldPercent"
               :min="0"
@@ -519,11 +499,9 @@ async function handleImportFile(event: Event) {
               class="w-full!"
             />
           </div>
-        </div>
 
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">名义发薪日（每月几号）</label>
+          <div class="space-y-2">
+            <label class="block text-[14px] text-ink-muted">发薪日</label>
             <el-input-number
               v-model="paydayDay"
               :min="1"
@@ -533,50 +511,32 @@ async function handleImportFile(event: Event) {
               class="w-full!"
             />
           </div>
-          <div class="flex flex-col justify-end">
-            <div class="flex items-center justify-between rounded-lg bg-surface px-3 py-3">
-              <div>
-                <p class="text-sm font-medium">周末顺延</p>
-                <p class="mt-1 text-xs text-ink-muted">落周六/日则顺延到周一</p>
-              </div>
-              <el-switch v-model="paydayPostpone" />
-            </div>
+          <div class="flex items-end justify-between gap-4 pb-2">
+            <span class="text-[14px] text-ink-muted">周末顺延</span>
+            <el-switch v-model="paydayPostpone" />
+          </div>
+
+          <div class="space-y-2 sm:col-span-2">
+            <label class="block text-[14px] text-ink-muted">快乐基金月末结转</label>
+            <el-select v-model="carryoverRule" class="w-full!">
+              <el-option
+                v-for="item in FUN_FUND_CARRYOVER_OPTIONS"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
           </div>
         </div>
 
-        <div>
-          <label class="mb-2 block text-sm text-ink-muted">快乐基金月末结转默认去向</label>
-          <el-select v-model="carryoverRule" placeholder="选择结转去向" class="w-full! max-w-md">
-            <el-option
-              v-for="item in FUN_FUND_CARRYOVER_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            >
-              <div class="flex flex-col py-0.5">
-                <span>{{ item.label }}</span>
-                <span class="text-xs text-ink-muted">{{ item.hint }}</span>
-              </div>
-            </el-option>
-          </el-select>
-          <p class="mt-1 text-xs text-ink-muted">
-            {{
-              FUN_FUND_CARRYOVER_OPTIONS.find((item) => item.value === carryoverRule)?.hint
-            }}
-          </p>
-        </div>
-
-        <div class="rounded-lg bg-surface px-3 py-3">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="text-sm font-medium">Cursor Pro 从快乐基金扣</p>
-              <p class="mt-1 text-xs text-ink-muted">每月先从快乐基金扣，这笔是公司报销</p>
-            </div>
+        <div class="space-y-4">
+          <div class="flex items-center justify-between gap-4">
+            <span class="text-[16px] font-semibold text-ink">Cursor Pro 订阅</span>
             <el-switch v-model="cursorChargeEnabled" />
           </div>
-          <div class="mt-4 grid gap-3 sm:grid-cols-2">
-            <div>
-              <label class="mb-1 block text-xs text-ink-muted">月费（USD）</label>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">月费 (USD)</label>
               <AmountInput
                 v-model="cursorChargeUsd"
                 :min="1"
@@ -585,8 +545,8 @@ async function handleImportFile(event: Event) {
                 :disabled="!cursorChargeEnabled"
               />
             </div>
-            <div>
-              <label class="mb-1 block text-xs text-ink-muted">扣款日</label>
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">扣款日</label>
               <el-input-number
                 v-model="cursorBillingDay"
                 :min="1"
@@ -600,19 +560,14 @@ async function handleImportFile(event: Event) {
           </div>
         </div>
 
-        <div class="rounded-lg bg-surface px-3 py-3">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="text-sm font-medium">美股高估保险丝（PE Guard）</p>
-              <p class="mt-1 text-xs text-ink-muted">
-                当前 PE 高于阈值时，进攻份额进现金观察仓而非美股种子
-              </p>
-            </div>
+        <div class="intent-zone space-y-4">
+          <div class="flex items-center justify-between gap-4">
+            <span class="text-[16px] font-semibold text-ink">PE 保险丝</span>
             <el-switch v-model="peGuardEnabled" />
           </div>
-          <div class="mt-4 grid gap-3 sm:grid-cols-2">
-            <div>
-              <label class="mb-1 block text-xs text-ink-muted">纳指 PE 阈值</label>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">阈值</label>
               <el-input-number
                 v-model="peThreshold"
                 :min="1"
@@ -622,55 +577,35 @@ async function handleImportFile(event: Event) {
                 class="w-full!"
               />
             </div>
-            <div>
-              <label class="mb-1 block text-xs text-ink-muted">当前纳指 PE</label>
-              <div class="flex flex-wrap items-center gap-2">
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">当前 PE</label>
+              <div class="flex items-center gap-2">
                 <el-input-number
                   v-model="peCurrent"
                   :min="1"
                   :step="0.1"
                   :precision="1"
                   controls-position="right"
-                  class="w-40!"
+                  class="flex-1!"
                 />
-                <el-button :loading="peRefreshing" @click="handleRefreshPe">拉取</el-button>
+                <el-button class="intent-actions" :loading="peRefreshing" @click="handleRefreshPe">
+                  拉取
+                </el-button>
               </div>
-              <p
-                v-if="store.settings.rules.nasdaq_pe_updated_at"
-                class="mt-1 text-[11px] text-ink-muted"
-              >
-                拉取于
-                {{ formatBeijingDateTime(store.settings.rules.nasdaq_pe_updated_at) }}
-                （北京时间）
-              </p>
             </div>
           </div>
-          <p class="mt-3 text-xs leading-5 text-ink-muted">
-            判定：保险丝开启且当前 {{ peCurrent }}
-            {{ peCurrent > peThreshold ? '>' : '≤' }} 阈值 {{ peThreshold }} →
-            {{
-              peGuardEnabled
-                ? peCurrent > peThreshold
-                  ? '观察仓生效'
-                  : '未触发'
-                : '保险丝已关闭'
-            }}。
+          <p
+            v-if="store.settings.rules.nasdaq_pe_updated_at"
+            class="stat-num text-[14px] text-ink-muted"
+          >
+            {{ formatBeijingDateTime(store.settings.rules.nasdaq_pe_updated_at) }}
           </p>
-          <div class="mt-3 rounded-lg border border-surface-line px-3 py-2 text-xs leading-5 text-ink-muted">
-            <p class="font-medium text-ink">PE：个股 = 股价/EPS；纳指 ≈ 市值合计/近12月盈利合计（「拉取」取蛋卷纳指100估值）</p>
-          </div>
         </div>
 
-        <div class="rounded-lg bg-surface px-3 py-3">
-          <div>
-            <p class="text-sm font-medium">估值平均中枢 &amp; 恐贪指数</p>
-            <p class="mt-1 text-xs text-ink-muted">
-              中枢作估值锚点（对比当前 PE）；恐贪指数来自 CNN Fear &amp; Greed（0–100），可手改或拉取
-            </p>
-          </div>
-          <div class="mt-4 grid gap-4 lg:grid-cols-2 lg:items-start">
-            <div>
-              <label class="mb-1 block text-xs text-ink-muted">平均中枢（纳指估值 PE）</label>
+        <div class="intent-zone grid gap-6 sm:grid-cols-2 sm:items-center">
+          <div class="space-y-4">
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">估值中枢</label>
               <el-input-number
                 v-model="avgPivot"
                 :min="1"
@@ -679,16 +614,16 @@ async function handleImportFile(event: Event) {
                 controls-position="right"
                 class="w-full!"
               />
-              <p v-if="peVsPivot" class="mt-1 text-[11px] text-ink-muted">
-                当前 PE {{ peVsPivot.pe }} 相对中枢 {{ peVsPivot.pivot }}：
-                <span :class="peVsPivot.pct > 0 ? 'text-alert' : 'text-safe'">
+              <p v-if="peVsPivot" class="stat-num text-[14px] text-ink-muted">
+                偏离
+                <span :class="peVsPivot.pct > 0 ? 'text-alert' : 'text-ink'">
                   {{ peVsPivot.pct > 0 ? '+' : '' }}{{ peVsPivot.pct }}%
                 </span>
               </p>
-              <label class="mb-1 mt-4 block text-xs text-ink-muted">
-                恐贪指数（0–100，可手改）
-              </label>
-              <div class="flex flex-wrap items-center gap-2">
+            </div>
+            <div class="space-y-2">
+              <label class="block text-[14px] text-ink-muted">恐贪指数</label>
+              <div class="flex items-center gap-2">
                 <el-input-number
                   v-model="fearGreedIndex"
                   :min="0"
@@ -696,162 +631,99 @@ async function handleImportFile(event: Event) {
                   :step="0.1"
                   :precision="1"
                   controls-position="right"
-                  class="w-40!"
+                  class="flex-1!"
                 />
-                <el-button :loading="fearGreedRefreshing" @click="handleRefreshFearGreed">
+                <el-button
+                  class="intent-actions"
+                  :loading="fearGreedRefreshing"
+                  @click="handleRefreshFearGreed"
+                >
                   拉取
                 </el-button>
               </div>
-              <p class="mt-1 text-[11px] text-ink-muted">
-                <span v-if="store.settings.rules.fear_greed_updated_at">
-                  拉取于
-                  {{ formatBeijingDateTime(store.settings.rules.fear_greed_updated_at) }}
-                </span>
-                <span v-else>半圆从左到右：极度恐惧 → 极度贪婪</span>
-              </p>
-            </div>
-            <div class="rounded-lg bg-surface/40 px-3 py-2">
-              <FearGreedMeter :score="fearGreedIndex" :label="fearGreedLabel" />
             </div>
           </div>
-          <p class="mt-3 text-[11px] leading-5 text-ink-muted">
-            中枢仅作参考锚点，不自动改分配；保险丝仍按「当前 PE &gt; 阈值」判定。
-          </p>
+          <FearGreedMeter :score="fearGreedIndex" :label="fearGreedLabel" compact />
         </div>
-      </section>
-
-      <section class="panel space-y-5 px-4 py-5 md:px-6">
-        <div>
-          <h2 class="text-base font-semibold">工资分配比例</h2>
-          <p class="mt-1 text-sm text-ink-muted">五项合计须为 100%</p>
-        </div>
-
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">给爸妈（%）</label>
-            <el-input-number
-              v-model="ratioParents"
-              :min="0"
-              :max="100"
-              :step="1"
-              :precision="1"
-              controls-position="right"
-              class="w-full!"
-            />
-            <p class="mt-1 text-xs text-ink-muted">
-              金额按比例总额入账；转账时爸妈一人一半（奇数分归第二笔）
-            </p>
-          </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">安全垫（%）</label>
-            <el-input-number
-              v-model="ratioSafety"
-              :min="0"
-              :max="100"
-              :step="1"
-              :precision="1"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">美股种子（%）</label>
-            <el-input-number
-              v-model="ratioUsSeed"
-              :min="0"
-              :max="100"
-              :step="1"
-              :precision="1"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">快乐基金（%）</label>
-            <el-input-number
-              v-model="ratioFun"
-              :min="0"
-              :max="100"
-              :step="1"
-              :precision="1"
-              controls-position="right"
-              class="w-full!"
-            />
-          </div>
-          <div>
-            <label class="mb-2 block text-sm text-ink-muted">旅游基金（%）</label>
-            <el-input-number
-              v-model="ratioTravel"
-              :min="0"
-              :max="100"
-              :step="1"
-              :precision="1"
-              controls-position="right"
-              class="w-full!"
-            />
-            <p class="mt-1 text-xs text-ink-muted">
-              出行专项，先暂存余利宝吃利息；不计入储蓄率。默认 0%，请从其他项腾出比例
-            </p>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <p class="text-sm" :class="ratiosValid ? 'text-safe' : 'text-alert'">
-            合计 {{ ratioSumPercent }}%
-            {{ ratiosValid ? '· 可保存' : '· 须等于 100%' }}
-          </p>
-          <el-button type="primary" :disabled="!ratiosValid" @click="saveRatios">
-            保存比例
-          </el-button>
-        </div>
-      </section>
-
-      <div class="space-y-5">
-        <section class="panel space-y-4 px-4 py-5 md:px-6">
-          <div>
-            <h2 class="text-base font-semibold">GitHub 云仓</h2>
-            <p class="mt-1 text-sm text-ink-muted">
-              在
-              <code class="text-ink">pnpm dev</code>
-              下，每次改余额/设置等操作会自动防抖写入
-              <code class="text-ink">public/pbfc-finance/</code>
-              。然后 git commit / push 即可；回家 pull 后打开应用会自动拉较新版本。请用
-              <strong>私有仓库</strong>
-              。
-            </p>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <el-button type="primary" :loading="cloudBusy" @click="handlePushCloud">
-              立即写入云仓
-            </el-button>
-            <el-button :loading="cloudBusy" @click="handlePullCloud">从云仓拉取覆盖</el-button>
-          </div>
-        </section>
-
-        <section class="panel space-y-4 px-4 py-5 md:px-6">
-          <div>
-            <h2 class="text-base font-semibold">数据备份</h2>
-            <p class="mt-1 text-sm text-ink-muted">
-              LocalStorage 键名：pbfc-finance。也可导出/导入独立 JSON 文件做额外备份。
-            </p>
-          </div>
-
-          <div class="flex flex-wrap gap-2">
-            <el-button type="primary" @click="handleExportBackup">导出备份 JSON</el-button>
-            <el-button @click="triggerImport">导入备份 JSON</el-button>
-            <input
-              ref="importInputRef"
-              type="file"
-              accept="application/json,.json"
-              class="hidden"
-              @change="handleImportFile"
-            />
-          </div>
-
-          <el-button type="danger" plain @click="handleReset">重置为种子数据</el-button>
-        </section>
       </div>
-    </div>
+    </section>
+
+    <IncertoContractPanel />
+
+    <SalaryRatioPanel />
+
+    <section class="intent-zone space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="section-title">账号与安全</h2>
+          <p class="mt-2 text-[13px] text-ink-muted">当前登录：{{ auth.username }}</p>
+        </div>
+        <el-button @click="handleLogout">退出登录</el-button>
+      </div>
+
+      <form class="grid gap-4 sm:grid-cols-3" @submit.prevent="handleChangePassword">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">当前密码</label>
+          <el-input
+            v-model="passwordForm.current"
+            type="password"
+            show-password
+            autocomplete="current-password"
+          />
+        </div>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">新密码</label>
+          <el-input
+            v-model="passwordForm.next"
+            type="password"
+            show-password
+            autocomplete="new-password"
+          />
+        </div>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">确认新密码</label>
+          <el-input
+            v-model="passwordForm.confirm"
+            type="password"
+            show-password
+            autocomplete="new-password"
+          />
+        </div>
+        <div class="flex flex-wrap items-center gap-4 sm:col-span-3">
+          <el-button type="primary" native-type="submit" :loading="passwordBusy">
+            修改密码
+          </el-button>
+          <span class="text-[13px] text-ink-muted">修改后其他设备上的登录会立即失效</span>
+        </div>
+      </form>
+    </section>
+
+    <section class="grid gap-12 lg:grid-cols-2">
+      <div class="space-y-4">
+        <h2 class="section-title">云仓同步</h2>
+        <div class="flex flex-wrap gap-3">
+          <el-button type="primary" :loading="cloudBusy" @click="handlePushCloud">
+            写入云仓
+          </el-button>
+          <el-button :loading="cloudBusy" @click="handlePullCloud">拉取覆盖</el-button>
+        </div>
+      </div>
+
+      <div class="space-y-4">
+        <h2 class="section-title">数据备份</h2>
+        <div class="flex flex-wrap gap-3">
+          <el-button type="primary" @click="handleExportBackup">导出 JSON</el-button>
+          <el-button @click="triggerImport">导入 JSON</el-button>
+          <el-button type="danger" plain @click="handleReset">重置数据</el-button>
+          <input
+            ref="importInputRef"
+            type="file"
+            accept="application/json,.json"
+            class="hidden"
+            @change="handleImportFile"
+          />
+        </div>
+      </div>
+    </section>
   </div>
 </template>
-

@@ -1,6 +1,8 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
+import '@fontsource-variable/geist'
+import '@fontsource-variable/geist-mono'
 import 'virtual:uno.css'
 import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/autocomplete/style/css'
@@ -28,6 +30,8 @@ import App from './App.vue'
 import router from './router'
 import { initTheme } from '@/composables/useTheme'
 import { initQuoteColor } from '@/composables/useQuoteColor'
+import { useAuthStore } from '@/stores/auth'
+import { AUTH_EXPIRED_EVENT } from '@/utils/auth-session'
 
 initTheme()
 initQuoteColor()
@@ -38,4 +42,17 @@ pinia.use(piniaPluginPersistedstate)
 
 app.use(pinia)
 app.use(router)
+
+window.addEventListener(AUTH_EXPIRED_EVENT, () => {
+  const auth = useAuthStore()
+  auth.logout()
+  const current = router.currentRoute.value
+  if (current.name === 'login') return
+  const redirect = current.fullPath
+  void router.replace({
+    name: 'login',
+    query: redirect === '/' ? {} : { redirect },
+  })
+})
+
 app.mount('#app')

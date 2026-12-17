@@ -16,6 +16,10 @@
     "emergency_reserve": 0,
     "us_seed_parking": 0,
     "cash_observation": 0,
+    "fun_fund_accounts": [
+      { "id": "bank", "name": "交行", "amount": 0 },
+      { "id": "wechat", "name": "微信", "amount": 0 }
+    ],
     "fun_fund_pocket": 0,
     "travel_fund_pocket": 0
   },

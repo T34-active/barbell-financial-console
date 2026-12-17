@@ -114,6 +114,9 @@ export function createYuanGou(
     purchased?: boolean
     note?: string
   }) {
+    if (yuanGou.value.enabled !== true) {
+      throw new Error('一元购已停用（活动不再开放）')
+    }
     const rawDate = input?.date
     const date = rawDate === undefined ? todayDateKey() : String(rawDate ?? '').trim()
     if (!isValidDateKey(date)) {

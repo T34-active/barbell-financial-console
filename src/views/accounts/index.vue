@@ -18,16 +18,27 @@ const fundProducts = computed(() => {
   const ids = new Set(store.settings.asset_classification.neutral_assets)
   return store.accounts.rmb_pool.filter((a) => ids.has(a.id) && isNavFundAccount(a))
 })
+const housingFund = computed(
+  () => store.accounts.rmb_pool.find((a) => a.id === 'housing_fund') ?? null,
+)
 const otherNeutral = computed(() => {
   const ids = new Set(store.settings.asset_classification.neutral_assets)
-  return store.accounts.rmb_pool.filter((a) => ids.has(a.id) && !isNavFundAccount(a))
+  return store.accounts.rmb_pool.filter(
+    (a) => ids.has(a.id) && !isNavFundAccount(a) && a.id !== 'housing_fund',
+  )
 })
 const cryptoAssets = computed(() => {
   const ids = new Set(store.settings.asset_classification.crypto_assets ?? [])
   return store.accounts.crypto_pool.filter((a) => ids.has(a.id))
 })
 const neutralAssets = computed(
-  () => [...fundProducts.value, ...otherNeutral.value, ...cryptoAssets.value] as PoolAccount[],
+  () =>
+    [
+      ...(housingFund.value ? [housingFund.value] : []),
+      ...fundProducts.value,
+      ...otherNeutral.value,
+      ...cryptoAssets.value,
+    ] as PoolAccount[],
 )
 const neutralValue = computed(() =>
   neutralAssets.value.reduce((sum, item) => add(sum, store.toBase(item.amount, item.currency)), 0),
@@ -42,55 +53,50 @@ const tabs = computed(() => [
     name: 'accounts-rmb',
     label: '人民币安全',
     value: rmbSafeValue.value,
-    count: safeRmb.value.length,
   },
   {
     name: 'accounts-hkd',
     label: '港币池',
     value: store.hkdPoolValue,
-    count: store.accounts.hkd_pool.length,
   },
   {
     name: 'accounts-us',
     label: '美股池',
     value: store.usStockValue,
-    count: store.accounts.us_stock_pool.length,
   },
   {
     name: 'accounts-neutral',
-    label: '中性+加密赌注',
+    label: '中性与加密',
     value: neutralValue.value,
-    count: neutralAssets.value.length,
   },
 ])
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div>
-      <h1 class="section-title">账户明细</h1>
-      <p class="mt-1 text-sm text-ink-muted">
-        安全 / 进取 / 中性分池；公募基金为中性，HTX/OKX 为加密赌注池（非安全）
-      </p>
-    </div>
+  <div class="space-y-12">
+    <h1 class="section-title">账户</h1>
 
-    <div class="grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-3">
+    <div class="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:gap-6">
       <RouterLink
         v-for="tab in tabs"
         :key="tab.name"
         :to="{ name: tab.name }"
-        class="panel px-3 py-3 text-left transition-colors md:px-4"
+        class="rounded-[16px] px-5 py-5 text-left transition-colors"
         :class="
           route.name === tab.name
-            ? 'border-accent/40 ring-2 ring-accent/20'
-            : 'hover:bg-surface-tint/40'
+            ? 'bg-surface-raised text-ink'
+            : 'bg-transparent text-ink-muted hover:bg-surface-raised/60 hover:text-ink'
         "
       >
-        <p class="text-xs text-ink-muted">{{ tab.label }}</p>
-        <p class="stat-num mt-1 text-sm font-semibold md:text-base">
+        <p
+          class="text-[14px] font-medium"
+          :class="route.name === tab.name ? 'text-accent' : 'text-ink-muted'"
+        >
+          {{ tab.label }}
+        </p>
+        <p class="stat-num mt-2 whitespace-nowrap text-[18px] font-semibold text-ink">
           {{ money(tab.value) }}
         </p>
-        <p class="mt-1 text-xs text-ink-muted">{{ tab.count }} 项</p>
       </RouterLink>
     </div>
 

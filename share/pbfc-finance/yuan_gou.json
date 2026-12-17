@@ -1,4 +1,5 @@
 {
+  "enabled": false,
   "daily_cost_cny": 1,
   "reward_usdt": 1,
   "daily_cost_usdt": 1,

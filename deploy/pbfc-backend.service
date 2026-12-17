@@ -1,0 +1,34 @@
+[Unit]
+Description=Personal Barbell Financial Console backend (Spring Boot)
+Documentation=https://github.com/T34-active/barbell-financial-console
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pbfc
+Group=pbfc
+WorkingDirectory=/deploy/java/run
+
+# 数据库、JWT、bootstrap 用户全部放这里；改完 systemctl restart pbfc-backend
+EnvironmentFile=/etc/pbfc/backend.env
+
+# 2C2G：堆固定 256–512 MB，元空间封顶，OOM 直接退出交给 systemd 拉起
+ExecStart=/usr/bin/java -Xms256m -Xmx512m -XX:MaxMetaspaceSize=192m -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8 -jar /deploy/java/run/pbfc-backend.jar
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths=/deploy/java/run
+MemoryMax=900M
+
+[Install]
+WantedBy=multi-user.target

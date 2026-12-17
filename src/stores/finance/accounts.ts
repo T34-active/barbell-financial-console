@@ -113,7 +113,8 @@ export function createAccounts(
       if (!(next.yield_rate >= 0) || next.yield_rate > 1) {
         throw new Error('年化收益率须在 0%–100% 之间')
       }
-      next.yield_rate = round(next.yield_rate, 4)
+      // 百分比最多 3 位小数（如 1.285% → 0.01285）
+      next.yield_rate = round(next.yield_rate, 5)
     }
 
     const list = accounts.value[pool]
@@ -121,9 +122,12 @@ export function createAccounts(
     if (index >= 0) list[index] = { ...list[index], ...next }
     else list.push(next)
 
-    // 港币池、人民币现金/银行账户默认计入安全端
+    // 港币池、人民币现金/银行账户默认计入安全端；
+    // 已显式放在中性端的（如公积金）不要拽回安全端
     const isRmbCash = pool === 'rmb_pool' && next.type !== 'fund' && next.type !== 'gold'
-    if (pool === 'hkd_pool' || isRmbCash) {
+    const keepNeutral =
+      pool === 'rmb_pool' && settings.value.asset_classification.neutral_assets.includes(id)
+    if ((pool === 'hkd_pool' || isRmbCash) && !keepNeutral) {
       ensureClassId(settings.value.asset_classification.safe_assets, id)
       if (pool === 'rmb_pool') {
         dropClassId(settings.value.asset_classification.neutral_assets, id)
@@ -418,7 +422,8 @@ export function createAccounts(
     }
     const target = accounts.value[pool].find((item) => item.id === id)
     if (!target) throw new Error(`未找到账户 ${id}`)
-    target.yield_rate = round(yieldRate, 4)
+    // 百分比最多 3 位小数（如 1.285% → 0.01285）
+    target.yield_rate = round(yieldRate, 5)
     target.amount_updated_at = dayjs().toISOString()
   }
 
@@ -458,6 +463,9 @@ export function createAccounts(
   }
 
   function removeAccount(pool: PoolKey, id: string) {
+    if (id === 'housing_fund') {
+      throw new Error('住房公积金不能删除，只能按月存入或取出改余额')
+    }
     if (pool === 'us_stock_pool') {
       accounts.value.us_stock_pool = accounts.value.us_stock_pool.filter((item) => item.id !== id)
       dropClassId(settings.value.asset_classification.offensive_assets, id)

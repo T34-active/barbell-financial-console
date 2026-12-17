@@ -282,6 +282,7 @@ export function createValuation(
   const usSeedParking = computed(() => salary.value.buckets.us_seed_parking)
   const cashObservation = computed(() => salary.value.buckets.cash_observation)
   const funFundPocket = computed(() => salary.value.buckets.fun_fund_pocket)
+  const funFundAccounts = computed(() => salary.value.buckets.fun_fund_accounts ?? [])
   const travelFundPocket = computed(() => salary.value.buckets.travel_fund_pocket ?? 0)
   const safetyPadTarget = computed(
     () => settings.value.rules.safety_cap || salary.value.settings.safety_pad_target,
@@ -340,6 +341,7 @@ export function createValuation(
     usSeedParking,
     cashObservation,
     funFundPocket,
+    funFundAccounts,
     travelFundPocket,
     safetyPadTarget,
     isSafetyPadFull,

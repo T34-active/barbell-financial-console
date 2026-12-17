@@ -4,22 +4,28 @@ import type {
   ExtraIncomeMode,
   ExtraIncomeRecord,
   FunFundCarryoverRule,
+  FunFundPocketAccount,
   FunFundRecurringCharge,
+  FunFundWallet,
   MonthlySavingsStat,
   PoolAccount,
   SalaryPlanSettings,
+  SalaryRatioItem,
   SalaryRatios,
 } from '@/types/finance'
-import { add, div, round, sub } from '@/utils/decimal'
+import { add, div, mul, round, sub } from '@/utils/decimal'
 import { mergeFunFundCharges, resolveFunFundReserve } from '@/utils/fun-fund-charge'
 import {
+  aggregateRatios,
   buildSalaryAllocation,
   createId,
   currentYearMonth,
+  funFundWalletLabel,
   normalizeFunFundCarryoverRule,
   ratiosAreValid,
   ratiosWithoutParents,
   splitFunFundCarryover,
+  sumFunFundAccounts,
 } from '@/utils/salary-allocation'
 import type { FinanceRefs } from './state'
 
@@ -41,6 +47,80 @@ export function createSalary(
   const { syncYulibaoFromBuckets, findRmbAccount } = shared
   const { safetyPadTarget, isPeGuardActive } = valuation
   const { updateStockPrices } = accountsApi
+
+  function funAccounts(): FunFundPocketAccount[] {
+    if (!salary.value.buckets.fun_fund_accounts) {
+      salary.value.buckets.fun_fund_accounts = []
+    }
+    return salary.value.buckets.fun_fund_accounts
+  }
+
+  function walletLabel(wallet: FunFundWallet | undefined) {
+    return funFundWalletLabel(wallet, funAccounts())
+  }
+
+  function defaultFunWallet(): FunFundWallet {
+    const accounts = funAccounts()
+    return accounts.find((item) => item.id === 'bank')?.id ?? accounts[0]?.id ?? 'bank'
+  }
+
+  function findFunAccount(wallet: FunFundWallet) {
+    return funAccounts().find((item) => item.id === wallet)
+  }
+
+  function requireFunAccount(wallet: FunFundWallet) {
+    const account = findFunAccount(wallet)
+    if (!account) throw new Error(`找不到快乐基金口袋「${walletLabel(wallet)}」`)
+    return account
+  }
+
+  function walletBalance(wallet: FunFundWallet) {
+    return findFunAccount(wallet)?.amount ?? 0
+  }
+
+  function syncFunFundPocket() {
+    salary.value.buckets.fun_fund_pocket = sumFunFundAccounts(funAccounts())
+  }
+
+  function creditFunFund(wallet: FunFundWallet, amount: number) {
+    const next = round(amount, 2)
+    if (!(next > 0)) return
+    const account = requireFunAccount(wallet)
+    account.amount = round(add(account.amount, next), 2)
+    syncFunFundPocket()
+  }
+
+  function debitFunFund(wallet: FunFundWallet, amount: number) {
+    const next = round(amount, 2)
+    if (!(next > 0)) return
+    const account = requireFunAccount(wallet)
+    if (next > account.amount + 1e-9) {
+      throw new Error(`${walletLabel(wallet)}余额不足，最多 ${account.amount.toFixed(2)}`)
+    }
+    account.amount = round(sub(account.amount, next), 2)
+    syncFunFundPocket()
+  }
+
+  /** 结转转走或回滚未指定钱包的份额：按口袋列表顺序扣 */
+  function debitFunFundAcross(amount: number) {
+    let need = round(amount, 2)
+    if (!(need > 0)) return
+    if (need > salary.value.buckets.fun_fund_pocket + 1e-9) {
+      throw new Error('快乐基金余量不足')
+    }
+    for (const account of funAccounts()) {
+      if (need <= 1e-9) break
+      const take = Math.min(account.amount, need)
+      account.amount = round(sub(account.amount, take), 2)
+      need = round(sub(need, take), 2)
+    }
+    syncFunFundPocket()
+  }
+
+  function resolveFunWallet(wallet: FunFundWallet | undefined): FunFundWallet {
+    if (wallet && findFunAccount(wallet)) return wallet
+    return defaultFunWallet()
+  }
 
   function savingsForPeriod(yearMonth: string): MonthlySavingsStat | null {
     const record = salary.value.history.find((item) => item.year_month === yearMonth)
@@ -102,6 +182,7 @@ export function createSalary(
       nasdaqPeCurrent: rules.nasdaq_pe_current,
       nasdaqPeThreshold: rules.nasdaq_pe_threshold,
       funFundReserveCny: reserveForPeriod,
+      ratioItems: salary.value.settings.ratio_items,
     })
   }
 
@@ -161,20 +242,14 @@ export function createSalary(
             0,
             sub(salary.value.buckets.travel_fund_pocket ?? 0, carry.to_travel ?? 0),
           )
-          salary.value.buckets.fun_fund_pocket = Math.max(
-            0,
-            sub(salary.value.buckets.fun_fund_pocket, carry.to_fun ?? 0),
-          )
+          debitFunFundAcross(carry.to_fun ?? 0)
           salary.value.carryover_history = salary.value.carryover_history.filter(
             (item) => item.id !== carry.id,
           )
         }
       } else {
         const remaining = Math.max(0, sub(funLine.amount, record.fun_fund_spent ?? 0))
-        salary.value.buckets.fun_fund_pocket = Math.max(
-          0,
-          sub(salary.value.buckets.fun_fund_pocket, remaining),
-        )
+        debitFunFundAcross(remaining)
       }
     }
 
@@ -193,7 +268,7 @@ export function createSalary(
   function confirmAllocation(amount: number, yearMonth = currentYearMonth()) {
     if (amount <= 0) throw new Error('工资必须大于 0')
     if (!ratiosAreValid(salary.value.settings.ratios)) {
-      throw new Error('工资分配比例合计必须为 100%')
+      throw new Error('工资分配比例合计不能超过 100%')
     }
 
     // 上月快乐基金未结转则禁止新入账
@@ -222,6 +297,7 @@ export function createSalary(
       peGuardEnabled: rules.pe_guard_enabled,
       nasdaqPeCurrent: rules.nasdaq_pe_current,
       nasdaqPeThreshold: rules.nasdaq_pe_threshold,
+      ratioItems: salary.value.settings.ratio_items,
     })
     const safetyAmount = preview.lines.find((line) => line.key === 'safety_pad')?.amount ?? 0
     const funAmount = preview.lines.find((line) => line.key === 'fun_fund')?.amount ?? 0
@@ -239,7 +315,7 @@ export function createSalary(
       salary.value.buckets.cash_observation,
       preview.observationAmount,
     )
-    salary.value.buckets.fun_fund_pocket = add(salary.value.buckets.fun_fund_pocket, funAmount)
+    if (funAmount > 0) creditFunFund(defaultFunWallet(), funAmount)
     salary.value.buckets.travel_fund_pocket = add(
       salary.value.buckets.travel_fund_pocket ?? 0,
       travelAmount,
@@ -279,6 +355,7 @@ export function createSalary(
       peGuardEnabled: rules.pe_guard_enabled,
       nasdaqPeCurrent: rules.nasdaq_pe_current,
       nasdaqPeThreshold: rules.nasdaq_pe_threshold,
+      ratioItems: salary.value.settings.ratio_items,
     })
   }
 
@@ -287,6 +364,7 @@ export function createSalary(
     note: string
     mode: ExtraIncomeMode
     yearMonth?: string
+    wallet?: FunFundWallet
   }) {
     const amount = round(input.amount, 2)
     if (!(amount > 0)) throw new Error('额外收入必须大于 0')
@@ -323,7 +401,7 @@ export function createSalary(
         salary.value.buckets.cash_observation,
         preview.observationAmount,
       )
-      salary.value.buckets.fun_fund_pocket = add(salary.value.buckets.fun_fund_pocket, funAmount)
+      if (funAmount > 0) creditFunFund(defaultFunWallet(), funAmount)
       salary.value.buckets.travel_fund_pocket = add(
         salary.value.buckets.travel_fund_pocket ?? 0,
         travelAmount,
@@ -343,7 +421,9 @@ export function createSalary(
       }
       syncYulibaoFromBuckets()
     } else if (mode === 'to_fun') {
-      salary.value.buckets.fun_fund_pocket = add(salary.value.buckets.fun_fund_pocket, amount)
+      const wallet = resolveFunWallet(input.wallet)
+      creditFunFund(wallet, amount)
+      record.wallet = wallet
     } else if (mode === 'to_travel') {
       salary.value.buckets.travel_fund_pocket = add(
         salary.value.buckets.travel_fund_pocket ?? 0,
@@ -390,10 +470,7 @@ export function createSalary(
         0,
         sub(salary.value.buckets.cash_observation, obs),
       )
-      salary.value.buckets.fun_fund_pocket = Math.max(
-        0,
-        sub(salary.value.buckets.fun_fund_pocket, fun),
-      )
+      debitFunFundAcross(fun)
       salary.value.buckets.travel_fund_pocket = Math.max(
         0,
         sub(salary.value.buckets.travel_fund_pocket ?? 0, travel),
@@ -419,10 +496,7 @@ export function createSalary(
       }
       syncYulibaoFromBuckets()
     } else if (record.mode === 'to_fun') {
-      salary.value.buckets.fun_fund_pocket = Math.max(
-        0,
-        sub(salary.value.buckets.fun_fund_pocket, amount),
-      )
+      if (!record.cash_settled) debitFunFund(resolveFunWallet(record.wallet), amount)
     } else if (record.mode === 'to_travel') {
       salary.value.buckets.travel_fund_pocket = Math.max(
         0,
@@ -482,24 +556,30 @@ export function createSalary(
   )
   const funFundSpendable = computed(() => funFundReserve.value.spendableCny)
 
-  function deductFunFund(amount: number, yearMonth = currentYearMonth()) {
+  function deductFunFund(
+    amount: number,
+    yearMonth = currentYearMonth(),
+    wallet: FunFundWallet = defaultFunWallet(),
+  ) {
     if (amount <= 0) throw new Error('花销金额必须大于 0')
-    if (amount > salary.value.buckets.fun_fund_pocket + 1e-9) {
-      throw new Error('快乐基金余量不足')
-    }
     const record = getRecordByMonth(yearMonth)
     if (record?.fun_fund_carried) {
       throw new Error('本月快乐基金已结转，无法再支出')
     }
 
-    salary.value.buckets.fun_fund_pocket = sub(salary.value.buckets.fun_fund_pocket, amount)
+    debitFunFund(wallet, amount)
     if (record) {
       record.fun_fund_spent = add(record.fun_fund_spent, amount)
     }
     return salary.value.buckets.fun_fund_pocket
   }
 
-  function spendFunFund(amount: number, yearMonth = currentYearMonth()) {
+  function spendFunFund(
+    amount: number,
+    yearMonth = currentYearMonth(),
+    wallet: FunFundWallet = defaultFunWallet(),
+  ) {
+    const place = resolveFunWallet(wallet)
     const reserve = funFundReserve.value
     if (amount > reserve.spendableCny + 1e-9) {
       const locked = reserve.lines
@@ -511,7 +591,10 @@ export function createSalary(
           : '快乐基金余量不足',
       )
     }
-    return deductFunFund(amount, yearMonth)
+    if (amount > walletBalance(place) + 1e-9) {
+      throw new Error(`${walletLabel(place)}余额不足，最多 ${walletBalance(place).toFixed(2)}`)
+    }
+    return deductFunFund(amount, yearMonth, place)
   }
 
   function spendTravelFund(amount: number) {
@@ -525,30 +608,104 @@ export function createSalary(
     return salary.value.buckets.travel_fund_pocket
   }
 
-  /** 按「现在还剩多少」对账：花销 = 本月额度 − 剩余 */
+  function assertFunFundOpen() {
+    const period = openFunFundPeriod()
+    const record = period ? getRecordByMonth(period) : undefined
+    if (record?.fun_fund_carried) {
+      throw new Error('本月快乐基金已结转，无法再改余额')
+    }
+  }
+
+  /** 按各口袋实际余额对账。总额只做加总，不回写已记花销。 */
+  function setFunFundAccountBalances(balances: Array<{ id: string; amount: number }>) {
+    assertFunFundOpen()
+    const prev = funAccounts().map((item) => ({ ...item }))
+    const byId = new Map(balances.map((item) => [item.id, round(Math.max(0, item.amount), 2)]))
+    for (const account of funAccounts()) {
+      if (byId.has(account.id)) {
+        account.amount = byId.get(account.id) ?? 0
+      }
+    }
+    syncFunFundPocket()
+    const reserve = funFundReserve.value.reserveCny
+    if (reserve > 0 && salary.value.buckets.fun_fund_pocket + 1e-9 < reserve) {
+      salary.value.buckets.fun_fund_accounts = prev
+      syncFunFundPocket()
+      throw new Error(
+        `余额合计不能低于已锁订阅 ${reserve.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      )
+    }
+    return salary.value.buckets.fun_fund_pocket
+  }
+
+  function setFunFundWalletBalance(wallet: FunFundWallet, amount: number) {
+    return setFunFundAccountBalances([{ id: resolveFunWallet(wallet), amount }])
+  }
+
+  /** @deprecated 兼容旧双口袋接口：按 id 写 bank / wechat */
+  function setFunFundWallets(bank: number, wechat: number) {
+    return setFunFundAccountBalances([
+      { id: 'bank', amount: bank },
+      { id: 'wechat', amount: wechat },
+    ])
+  }
+
+  function addFunFundAccount(name: string) {
+    assertFunFundOpen()
+    const label = name.trim()
+    if (!label) throw new Error('请填写口袋名称')
+    if (funAccounts().some((item) => item.name === label)) {
+      throw new Error(`已有口袋「${label}」`)
+    }
+    const id = createId('ffw')
+    funAccounts().push({ id, name: label, amount: 0 })
+    syncFunFundPocket()
+    return id
+  }
+
+  function renameFunFundAccount(id: string, name: string) {
+    const account = requireFunAccount(id)
+    const label = name.trim()
+    if (!label) throw new Error('请填写口袋名称')
+    if (funAccounts().some((item) => item.id !== id && item.name === label)) {
+      throw new Error(`已有口袋「${label}」`)
+    }
+    account.name = label
+  }
+
+  function removeFunFundAccount(id: string) {
+    assertFunFundOpen()
+    const accounts = funAccounts()
+    if (accounts.length <= 1) throw new Error('至少保留一个快乐基金口袋')
+    const account = requireFunAccount(id)
+    if (account.amount > 0.001) {
+      throw new Error(`「${account.name}」还有余额，请先清空或转到其他口袋`)
+    }
+    salary.value.buckets.fun_fund_accounts = accounts.filter((item) => item.id !== id)
+    syncFunFundPocket()
+  }
+
+  /** 把总额改到指定数：差额落在默认口袋，其余口袋不动 */
   function setFunFundRemaining(remaining: number, yearMonth = currentYearMonth()) {
     const next = round(Math.max(0, remaining), 2)
     const record = getRecordByMonth(yearMonth)
     if (record?.fun_fund_carried) {
       throw new Error('本月快乐基金已结转，无法再改余额')
     }
-    const allocated = funFundAllocatedForMonth(yearMonth)
-    const cap = allocated > 0 ? allocated : salary.value.buckets.fun_fund_pocket
-    const reserve = funFundReserve.value.reserveCny
-    if (next > cap + 1e-9) {
-      throw new Error(
-        `剩余不能超过本月额度 ${cap.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      )
+    const defaultId = defaultFunWallet()
+    const others = round(
+      sumFunFundAccounts(funAccounts().filter((item) => item.id !== defaultId)),
+      2,
+    )
+    if (next + 1e-9 < others) {
+      throw new Error(`总额不能低于其他口袋合计 ${others.toFixed(2)}`)
     }
-    if (reserve > 0 && next + 1e-9 < reserve) {
-      throw new Error(
-        `剩余不能低于已锁订阅 ${reserve.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      )
+    setFunFundAccountBalances([{ id: defaultId, amount: round(sub(next, others), 2) }])
+    return {
+      remaining: salary.value.buckets.fun_fund_pocket,
+      spent: record?.fun_fund_spent ?? 0,
+      allocated: funFundAllocatedForMonth(yearMonth),
     }
-    salary.value.buckets.fun_fund_pocket = next
-    const spent = Math.max(0, round(sub(cap, next), 2))
-    if (record) record.fun_fund_spent = spent
-    return { remaining: next, spent, allocated: cap }
   }
 
   function carryOverFunFund(yearMonth = currentYearMonth(), rule?: FunFundCarryoverRule) {
@@ -578,7 +735,8 @@ export function createSalary(
     }
 
     const split = splitFunFundCarryover(remaining, resolved)
-    salary.value.buckets.fun_fund_pocket = split.to_fun
+    const leaving = round(sub(remaining, split.to_fun), 2)
+    if (leaving > 0) debitFunFundAcross(leaving)
     salary.value.buckets.emergency_reserve = add(
       salary.value.buckets.emergency_reserve,
       split.to_safety,
@@ -589,7 +747,10 @@ export function createSalary(
         split.to_seed,
       )
     } else {
-      salary.value.buckets.us_seed_parking = add(salary.value.buckets.us_seed_parking, split.to_seed)
+      salary.value.buckets.us_seed_parking = add(
+        salary.value.buckets.us_seed_parking,
+        split.to_seed,
+      )
     }
     salary.value.buckets.travel_fund_pocket = add(
       salary.value.buckets.travel_fund_pocket ?? 0,
@@ -624,7 +785,11 @@ export function createSalary(
     }
   }
 
-  function payFunFundCharge(chargeId: string, yearMonth = currentYearMonth()) {
+  function payFunFundCharge(
+    chargeId: string,
+    yearMonth = currentYearMonth(),
+    wallet: FunFundWallet = defaultFunWallet(),
+  ) {
     const charge = (salary.value.settings.fun_fund_charges ?? []).find(
       (item) => item.id === chargeId && item.enabled,
     )
@@ -636,6 +801,10 @@ export function createSalary(
     }
 
     const amountCny = line.reserveCny
+    const place = resolveFunWallet(wallet)
+    if (amountCny > walletBalance(place) + 1e-9) {
+      throw new Error(`${walletLabel(place)}余额不足，扣不下 ${amountCny.toFixed(2)}`)
+    }
     if (amountCny > salary.value.buckets.fun_fund_pocket + 1e-9) {
       throw new Error(
         `快乐基金不够扣 ${charge.label}：还差 ${round(sub(amountCny, salary.value.buckets.fun_fund_pocket), 2).toFixed(2)}`,
@@ -643,7 +812,7 @@ export function createSalary(
     }
 
     const period = line.period
-    deductFunFund(amountCny, getRecordByMonth(period) ? period : yearMonth)
+    deductFunFund(amountCny, getRecordByMonth(period) ? period : yearMonth, place)
     if (!salary.value.fun_fund_charge_history) {
       salary.value.fun_fund_charge_history = []
     }
@@ -655,6 +824,7 @@ export function createSalary(
       amount: charge.amount,
       currency: charge.currency,
       paid_at: dayjs().toISOString(),
+      wallet: place,
     })
 
     return {
@@ -682,7 +852,7 @@ export function createSalary(
     if (amountCny <= 0) throw new Error('报销金额无效')
 
     const record = getRecordByMonth(payment.period)
-    salary.value.buckets.fun_fund_pocket = add(salary.value.buckets.fun_fund_pocket, amountCny)
+    creditFunFund(resolveFunWallet(payment.wallet), amountCny)
     if (record && !record.fun_fund_carried) {
       record.fun_fund_spent = round(Math.max(0, sub(record.fun_fund_spent ?? 0, amountCny)), 2)
     }
@@ -720,6 +890,48 @@ export function createSalary(
     salary.value.buckets.emergency_reserve = sub(salary.value.buckets.emergency_reserve, amount)
     syncYulibaoFromBuckets()
     return salary.value.buckets.emergency_reserve
+  }
+
+  function adjustEmergency(delta: number) {
+    const next = round(add(salary.value.buckets.emergency_reserve, delta), 2)
+    if (next < -0.001) throw new Error('应急备用金余额不足')
+    salary.value.buckets.emergency_reserve = Math.max(0, next)
+    syncYulibaoFromBuckets()
+  }
+
+  function saveSafetyFundEntry(input: { id?: string; amount: number; note: string }) {
+    const note = input.note.trim()
+    if (!note) throw new Error('请填写备注')
+    const amount = round(input.amount, 2)
+    if (amount === 0 || Number.isNaN(amount)) throw new Error('金额不能为 0')
+    const list = salary.value.safety_fund_entries ?? []
+    if (input.id) {
+      const row = list.find((item) => item.id === input.id)
+      if (!row) throw new Error('这笔记录已不存在')
+      const delta = round(sub(amount, row.amount), 2)
+      if (delta !== 0) adjustEmergency(delta)
+      row.amount = amount
+      row.note = note
+      return row
+    }
+    adjustEmergency(amount)
+    const row = {
+      id: createId('sfe'),
+      amount,
+      note,
+      created_at: dayjs().toISOString(),
+    }
+    salary.value.safety_fund_entries = [row, ...list]
+    return row
+  }
+
+  function removeSafetyFundEntry(id: string) {
+    const list = salary.value.safety_fund_entries ?? []
+    const index = list.findIndex((item) => item.id === id)
+    if (index < 0) throw new Error('这笔记录已不存在')
+    const row = list[index]!
+    adjustEmergency(round(mul(row.amount, -1), 2))
+    salary.value.safety_fund_entries = list.filter((item) => item.id !== id)
   }
 
   function releaseObservationToSeed(amount?: number) {
@@ -790,9 +1002,23 @@ export function createSalary(
     }
   }
 
+  function saveSalaryRatioItems(items: SalaryRatioItem[]) {
+    const cleaned = items.map((item) => ({
+      id: item.id || createId('ratio'),
+      key: item.key,
+      label: item.label.trim(),
+      ratio: round(Math.max(0, item.ratio), 6),
+    }))
+    if (cleaned.some((item) => !item.label)) throw new Error('请填写比例名称')
+    const ratios = aggregateRatios(cleaned)
+    if (!ratiosAreValid(ratios)) throw new Error('工资分配比例合计不能超过 100%')
+    salary.value.settings.ratio_items = cleaned
+    salary.value.settings.ratios = ratios
+  }
+
   function updateSalaryRatios(ratios: SalaryRatios) {
     if (!ratiosAreValid(ratios)) {
-      throw new Error('工资分配比例合计必须为 100%')
+      throw new Error('工资分配比例合计不能超过 100%')
     }
     salary.value.settings.ratios = { ...ratios }
   }
@@ -818,15 +1044,25 @@ export function createSalary(
     spendFunFund,
     spendTravelFund,
     setFunFundRemaining,
+    setFunFundWalletBalance,
+    setFunFundWallets,
+    setFunFundAccountBalances,
+    addFunFundAccount,
+    renameFunFundAccount,
+    removeFunFundAccount,
+    defaultFunWallet,
     carryOverFunFund,
     payFunFundCharge,
     markFunFundChargeReimbursed,
     updateFunFundCharge,
     withdrawEmergency,
+    saveSafetyFundEntry,
+    removeSafetyFundEntry,
     releaseObservationToSeed,
     markUsSeedRemitted,
     updateSalarySettings,
     updateSalaryRatios,
+    saveSalaryRatioItems,
     updateCarryoverRule,
   }
 }

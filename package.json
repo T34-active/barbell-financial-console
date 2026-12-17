@@ -1,6 +1,13 @@
 {
   "name": "personal-barbell-financial-console",
   "private": true,
+  "description": "个人资产负债与工资分配控制台：Vue 3 + TypeScript + Spring Boot",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/T34-active/barbell-financial-console.git"
+  },
+  "homepage": "https://github.com/T34-active/barbell-financial-console",
   "version": "0.0.0",
   "type": "module",
   "scripts": {
@@ -8,10 +15,13 @@
     "dev": "vite",
     "build": "npm run codegen && vue-tsc -b && vite build",
     "preview": "vite preview",
+    "start": "node server/index.mjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
     "@vueuse/core": "^14.4.0",
     "dayjs": "^1.11.23",
     "decimal.js": "^10.6.0",
@@ -19,6 +29,7 @@
     "element-plus": "^2.14.3",
     "pinia": "^4.0.2",
     "pinia-plugin-persistedstate": "^4.7.1",
+    "reicon-vue": "^1.1.104",
     "vue": "^3.5.40",
     "vue-echarts": "^8.1.0",
     "vue-router": "^4.6.4"

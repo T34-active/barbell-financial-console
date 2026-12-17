@@ -17,6 +17,7 @@ const props = defineProps<{
 
 const store = useFinanceStore()
 const isOkx = computed(() => props.venueId === 'okx_earn_usdt')
+const yuanGouEnabled = computed(() => store.yuanGou.enabled === true)
 const now = useNow({ interval: 1000 })
 const status = computed(() => store.htxYieldAt(now.value))
 const htxHourlyRateText = computed(() => htxHourlyRate(status.value.rate).toFixed(9))
@@ -80,18 +81,12 @@ const yuanGouTable = computed(() => {
   const seen = new Set<string>()
   const prefix = selectedMonthKey.value
   return store.yuanGou.history.filter((item) => {
-    if (tableScope.value === 'month' && !item.date.startsWith(prefix)) {
-      return false
-    }
+    if (tableScope.value === 'month' && !item.date.startsWith(prefix)) return false
     if (seen.has(item.date)) return false
     seen.add(item.date)
     return true
   })
 })
-
-const tableStats = computed(() =>
-  tableScope.value === 'month' ? period.value.month : period.value.total,
-)
 
 function shiftSelectedMonth(delta: number) {
   const next = shiftYearMonth(selectedMonthKey.value, delta)
@@ -103,8 +98,7 @@ function shiftSelectedMonth(delta: number) {
 
 function disableFutureDate(d: Date) {
   if (d.getTime() > Date.now()) return true
-  const key = currentYearMonth(d)
-  return key !== selectedMonthKey.value
+  return currentYearMonth(d) !== selectedMonthKey.value
 }
 
 function asYuanGouRow(row: unknown): YuanGouRecord {
@@ -121,12 +115,6 @@ function statusLabel(row: unknown) {
   return outcomeOf(row) === 'hit' ? '买了' : '未购买'
 }
 
-function noteLabel(row: unknown) {
-  const item = asYuanGouRow(row)
-  if (outcomeOf(row) === 'none') return '未购买'
-  return `支付宝 ¥${item.cost_cny || 1} → +${item.got_usdt || 1}U`
-}
-
 function formatRecordTime(iso: string) {
   if (!iso) return '—'
   const d = dayjs(iso)
@@ -136,9 +124,6 @@ function formatRecordTime(iso: string) {
 
 function fundedLabel(from: YuanGouRecord['funded_from'] | string) {
   if (from === 'none') return '—'
-  if (from === 'alipay') return '支付宝'
-  if (from === 'cash_rmb') return '支付宝'
-  if (from === 'htx_earn') return '支付宝'
   return '支付宝'
 }
 
@@ -154,32 +139,21 @@ async function checkIn(outcome: YuanGouOutcome) {
     const verb = isBackfill.value ? '补录' : '打卡'
     const confirmText =
       outcome === 'none'
-        ? `${verb} ${date}「未购买」：当天没买，不计花费`
-        : `${verb} ${date}「买了」：支付宝付 ¥${cost}，HTX +${reward}U`
+        ? `${verb} ${date}「未购买」？`
+        : `${verb} ${date}「买了」：¥${cost} → +${reward}U？`
     await ElMessageBox.confirm(confirmText, '一元购确认', {
       confirmButtonText: '确认',
       cancelButtonText: '取消',
       type: outcome === 'hit' ? 'success' : 'info',
     })
-
-    const result = store.recordYuanGou({
-      date,
-      outcome,
-    })
-    let msg =
+    const result = store.recordYuanGou({ date, outcome })
+    ElMessage.success(
       result.outcome === 'none'
-        ? `${result.isBackfill ? '已补录' : '已打卡'} ${result.date}：未购买`
-        : `${result.isBackfill ? '已补录' : '已打卡'} ${result.date}：支付宝 ¥${result.costCny} → +${result.gotUsdt}U`
-    if (result.overflow?.executed) {
-      msg += ` · 已溢流 ${result.overflow.transferAmount} U → OKX`
-    } else if (result.overflow?.needsAction && !result.overflow.canExecute) {
-      msg += ` · ${result.overflow.reason}`
-    }
-    ElMessage.success(msg)
+        ? `${result.date} 已记未购买`
+        : `${result.date} 已记 ¥${result.costCny} → +${result.gotUsdt}U`,
+    )
   } catch (error) {
-    if (error instanceof Error && error.message) {
-      ElMessage.error(error.message)
-    }
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
   }
 }
 
@@ -187,21 +161,15 @@ async function reviseRow(row: unknown, outcome: YuanGouOutcome) {
   const item = asYuanGouRow(row)
   const label = outcome === 'none' ? '未购买' : '买了'
   try {
-    await ElMessageBox.confirm(
-      `将 ${item.date} 改为「${label}」？${
-        outcome === 'none' ? '将回滚误记的 HTX +U，且不计花费。' : '将按支付宝购买补记 HTX +U。'
-      }`,
-      '修正打卡',
-      { confirmButtonText: '确认修正', cancelButtonText: '取消', type: 'warning' },
-    )
+    await ElMessageBox.confirm(`将 ${item.date} 改为「${label}」？`, '修正打卡', {
+      confirmButtonText: '确认',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
     const result = store.reviseYuanGou(item.date, outcome)
-    ElMessage.success(
-      result.changed ? `${item.date} 已改为「${label}」` : `${item.date} 已是「${label}」`,
-    )
+    ElMessage.success(result.changed ? `${item.date} 已改为「${label}」` : '状态未变化')
   } catch (error) {
-    if (error instanceof Error && error.message) {
-      ElMessage.error(error.message)
-    }
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
   }
 }
 
@@ -214,9 +182,6 @@ function saveBalances() {
     }
     store.updateHtxEarnAmount(htxDraft.value)
     ElMessage.success('HTX 余额已更新')
-    if (store.htxYieldStatus.plan.canExecute) {
-      ElMessage.warning('HTX 已触达降息线，请执行溢流转存')
-    }
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
   }
@@ -240,439 +205,269 @@ async function handleOverflow() {
       { confirmButtonText: '确认转存', cancelButtonText: '取消', type: 'warning' },
     )
     const result = store.rebalanceHtxOverflow()
-    if (result.executed) {
-      ElMessage.success(`已转存 ${result.transferAmount} USDT → OKX`)
-    } else {
-      ElMessage.warning(result.reason)
-    }
+    if (result.executed) ElMessage.success(`已转存 ${result.transferAmount} USDT → OKX`)
+    else ElMessage.warning(result.reason)
   } catch (error) {
-    if (error instanceof Error && error.message) {
-      ElMessage.error(error.message)
-    }
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
   }
 }
 </script>
 
 <template>
-  <section class="panel space-y-4 px-4 py-5 md:px-5">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="text-base font-semibold">加密赌注池 · {{ isOkx ? 'OKX' : 'HTX' }}</h2>
-        <p v-if="isOkx" class="mt-1 text-xs text-ink-muted">
-          活期承接 HTX 溢流 · 年化 {{ formatPercent(store.settings.rules.okx_yield_rate) }}
-        </p>
-        <p v-else class="mt-1 text-xs text-ink-muted">
-          一元购：支付宝 ¥{{ period.dailyCostCny }} → {{ period.rewardUsdt }}U · 仅「买了 /
-          未购买」两态
-        </p>
-      </div>
-      <p
+  <section class="space-y-10">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h2 class="section-title">{{ isOkx ? 'OKX' : 'HTX' }}</h2>
+      <span
         v-if="!isOkx"
-        class="rounded-lg px-2 py-1 text-xs font-medium"
-        :class="status.highYield ? 'bg-safe-soft text-safe' : 'bg-alert-soft text-alert'"
+        class="inline-flex items-center gap-2 text-[14px] font-medium"
+        :class="status.highYield ? 'text-ink-muted' : 'text-alert'"
       >
-        {{ status.highYield ? '🟢' : '🔴' }} {{ status.label }}
-      </p>
+        <span class="status-dot" :class="status.highYield ? 'bg-ink' : 'bg-alert'" />
+        {{ status.label }}
+      </span>
     </div>
 
-    <div class="grid gap-3 sm:grid-cols-2">
-      <div v-if="!isOkx" class="rounded-lg bg-surface px-3 py-3">
-        <p class="text-xs text-ink-muted">HTX 赚币（持仓）</p>
-        <p class="stat-num mt-1 text-xl font-semibold">
+    <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+      <div v-if="!isOkx" class="space-y-1">
+        <p class="text-[14px] text-ink-muted">HTX 持仓</p>
+        <p class="stat-num text-[24px] font-semibold text-ink">
           {{ formatMoney(store.htxEarnUsdt, 'USDT') }}
         </p>
-        <p class="mt-1 text-xs text-safe">当前年化 {{ formatPercent(status.rate) }} · 收益复投</p>
-        <div class="mt-2 grid grid-cols-2 gap-2">
-          <div>
-            <p class="text-xs text-ink-muted">
-              <FormulaTooltip>
-                每小时收益
-                <template #content>
-                  <p>时利率 = 年化 ÷ {{ HTX_HOURS_PER_YEAR }}，先四舍五入到 9 位</p>
-                  <p>每小时收益 = ROUND_UP(本金 × 时利率, 8 位)</p>
-                  <p class="font-mono">
-                    {{ formatPercent(status.rate, 2) }} ÷ {{ HTX_HOURS_PER_YEAR }} =
-                    {{ htxHourlyRateText }}
-                  </p>
-                  <p class="font-mono">
-                    ROUND_UP({{ formatMoney(store.htxEarnUsdt, 'USDT') }} × {{ htxHourlyRateText }},
-                    8) =
-                    {{ formatMoney(status.hourly, 'USDT', { digits: 8 }) }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 text-sm font-semibold text-safe">
-              {{ formatMoney(status.hourly, 'USDT', { digits: 8 }) }}
-            </p>
-          </div>
-          <div>
-            <p class="text-xs text-ink-muted">
-              <FormulaTooltip>
-                今日收益
-                <template #content>
-                  <p>北京时间当日 00:00–24:00 共 24 个整点，到账复投后的小时收益合计</p>
-                  <p class="font-mono">
-                    合计 {{ formatMoney(status.daily, 'USDT', { digits: 8 }) }}
-                    · 已到账
-                    {{ formatMoney(status.creditedToday, 'USDT', { digits: 8 }) }}
-                  </p>
-                  <p>点击数字可看 24 小时明细</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <button
-              type="button"
-              class="cursor-pointer rounded-md text-left hover:bg-surface-raised/60"
-              @click="yieldDialogVisible = true"
-            >
-              <p
-                class="stat-num mt-0.5 text-sm font-semibold text-safe underline decoration-dotted underline-offset-2"
-              >
-                {{ formatMoney(status.daily, 'USDT', { digits: 8 }) }}
-              </p>
-              <p class="mt-0.5 text-[11px] text-ink-muted">
-                {{
-                  `已到账 ${formatMoney(status.creditedToday, 'USDT', { digits: 8 })} · 点击查看`
-                }}
-              </p>
-            </button>
-          </div>
-        </div>
-        <p class="mt-1 text-[11px] text-ink-muted">
-          <template v-if="status.interestStartAt && status.firstPayoutAt">
-            起息 {{ formatBeijingHourLabel(status.interestStartAt) }}
-            ·
-            {{ status.waitingFirstPayout ? '初次发放' : '下一笔' }}
-            {{
-              formatBeijingHourLabel(
-                status.waitingFirstPayout ? status.firstPayoutAt : status.nextPayoutAt,
-              )
-            }}
-          </template>
-          <template v-else>下一笔发放 {{ formatBeijingHourLabel(status.nextPayoutAt) }}</template>
-        </p>
+        <p class="stat-num text-[14px] text-ink-muted">年化 {{ formatPercent(status.rate) }}</p>
       </div>
-      <div v-else class="rounded-lg bg-surface px-3 py-3">
-        <p class="text-xs text-ink-muted">OKX 活期（持仓）</p>
-        <p class="stat-num mt-1 text-xl font-semibold">
+      <div v-else class="space-y-1">
+        <p class="text-[14px] text-ink-muted">OKX 持仓</p>
+        <p class="stat-num text-[24px] font-semibold text-ink">
           {{ formatMoney(store.okxEarnUsdt, 'USDT') }}
         </p>
-        <p class="mt-1 text-xs text-ink-muted">
-          年化
-          {{ formatPercent(store.settings.rules.okx_yield_rate) }}
+        <p class="stat-num text-[14px] text-ink-muted">
+          年化 {{ formatPercent(store.settings.rules.okx_yield_rate) }}
         </p>
       </div>
-      <div class="rounded-lg bg-surface px-3 py-3">
-        <p class="text-xs text-ink-muted">持仓合计</p>
-        <p class="stat-num mt-1 text-xl font-semibold">
+
+      <div class="space-y-1">
+        <p class="text-[14px] text-ink-muted">持仓合计</p>
+        <p class="stat-num text-[24px] font-semibold text-ink">
           {{ formatMoney(period.holdingsUsdt, 'USDT') }}
         </p>
-        <p class="mt-1 text-xs text-ink-muted">
-          支付宝 ¥{{ period.dailyCostCny }} → {{ period.rewardUsdt }}U
+      </div>
+
+      <div v-if="!isOkx" class="space-y-1">
+        <p class="text-[14px] text-ink-muted">
+          <FormulaTooltip>
+            每小时收益
+            <template #content>
+              <p>时利率 = 年化 ÷ {{ HTX_HOURS_PER_YEAR }} = {{ htxHourlyRateText }}</p>
+            </template>
+          </FormulaTooltip>
+        </p>
+        <p class="stat-num text-[24px] font-semibold text-ink">
+          {{ formatMoney(status.hourly, 'USDT', { digits: 8 }) }}
+        </p>
+        <p class="stat-num text-[14px] text-ink-muted">
+          下笔
+          {{
+            formatBeijingHourLabel(
+              status.waitingFirstPayout && status.firstPayoutAt
+                ? status.firstPayoutAt
+                : status.nextPayoutAt,
+            )
+          }}
+        </p>
+      </div>
+
+      <div v-if="!isOkx" class="space-y-1">
+        <p class="text-[14px] text-ink-muted">今日收益</p>
+        <button
+          type="button"
+          class="stat-num text-left text-[24px] font-semibold text-accent hover:underline"
+          @click="yieldDialogVisible = true"
+        >
+          {{ formatMoney(status.daily, 'USDT', { digits: 8 }) }}
+        </button>
+        <p class="stat-num text-[14px] text-ink-muted">
+          已到账 {{ formatMoney(status.creditedToday, 'USDT', { digits: 8 }) }}
         </p>
       </div>
     </div>
 
-    <div v-if="!isOkx" class="grid gap-3 md:grid-cols-2">
-      <div class="rounded-lg border border-accent/25 bg-accent-soft/30 px-3 py-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-sm font-semibold text-accent">
-            {{ period.isCurrentMonth ? '本月' : '账期' }} · {{ period.monthLabel }}（{{
-              period.monthKey
-            }}）
-          </p>
-          <div class="flex items-center gap-1">
-            <el-button size="small" plain @click="shiftSelectedMonth(-1)">上月</el-button>
-            <el-button
-              size="small"
-              plain
-              :disabled="!canGoNextMonth"
-              @click="shiftSelectedMonth(1)"
-            >
-              下月
-            </el-button>
-          </div>
-        </div>
-        <p v-if="!period.isCurrentMonth" class="mt-1 text-xs text-ink-muted">
-          补录模式：日期限定在 {{ period.monthKey }}，打卡会写入该月
-        </p>
-        <div class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-          <div>
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                花费
-                <template #content>
-                  <p>花费 = Σ 当天「买了」的支付宝金额</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 font-semibold">
-              {{ formatMoney(period.month.spendCny, 'CNY') }}
-            </p>
-          </div>
-          <div>
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                买到 USDT
-                <template #content>
-                  <p>买到 USDT = Σ 当天「买了」到账的 U</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 font-semibold">
-              {{ formatMoney(period.month.gotUsdt, 'USDT') }}
-            </p>
-          </div>
-          <div>
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                净盈亏（折合 CNY）
-                <template #content>
-                  <p>净盈亏 = 买到 USDT 按汇率折合 CNY − 花费</p>
-                  <p class="font-mono">
-                    {{ formatMoney(period.month.gotUsdt, 'USDT') }} 折合 CNY −
-                    {{ formatMoney(period.month.spendCny, 'CNY') }} =
-                    {{ formatMoney(period.month.netCny, 'CNY') }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 font-semibold" :class="quoteToneClass(period.month.netCny)">
-              {{ formatMoney(period.month.netCny, 'CNY') }}
-            </p>
-          </div>
-          <div>
-            <p class="text-ink-muted">买了 / 未购买</p>
-            <p class="stat-num mt-0.5 font-semibold">
-              {{ period.month.hitDays }} / {{ period.month.noneDays }}
-            </p>
-          </div>
-        </div>
+    <div class="flex flex-wrap items-end gap-4">
+      <div v-if="!isOkx" class="space-y-2">
+        <label class="block text-[14px] text-ink-muted">HTX 余额</label>
+        <AmountInput v-model="htxDraft" :min="0" class="w-44!" />
       </div>
-
-      <div class="rounded-lg border border-surface-line bg-surface px-3 py-3">
-        <p class="text-sm font-semibold">累计总和</p>
-        <div class="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-          <div>
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                花费
-                <template #content>
-                  <p>花费 = Σ 当天「买了」的支付宝金额</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 font-semibold">
-              {{ formatMoney(period.total.spendCny, 'CNY') }}
-            </p>
-          </div>
-          <div>
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                买到 USDT
-                <template #content>
-                  <p>买到 USDT = Σ 当天「买了」到账的 U</p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 font-semibold">
-              {{ formatMoney(period.total.gotUsdt, 'USDT') }}
-            </p>
-          </div>
-          <div>
-            <p class="text-ink-muted">
-              <FormulaTooltip>
-                净盈亏（折合 CNY）
-                <template #content>
-                  <p>净盈亏 = 买到 USDT 按汇率折合 CNY − 花费</p>
-                  <p class="font-mono">
-                    {{ formatMoney(period.total.gotUsdt, 'USDT') }} 折合 CNY −
-                    {{ formatMoney(period.total.spendCny, 'CNY') }} =
-                    {{ formatMoney(period.total.netCny, 'CNY') }}
-                  </p>
-                </template>
-              </FormulaTooltip>
-            </p>
-            <p class="stat-num mt-0.5 font-semibold" :class="quoteToneClass(period.total.netCny)">
-              {{ formatMoney(period.total.netCny, 'CNY') }}
-            </p>
-          </div>
-          <div>
-            <p class="text-ink-muted">买了 / 未购买</p>
-            <p class="stat-num mt-0.5 font-semibold">
-              {{ period.total.hitDays }} / {{ period.total.noneDays }}
-            </p>
-          </div>
-        </div>
+      <div v-else class="space-y-2">
+        <label class="block text-[14px] text-ink-muted">OKX 余额</label>
+        <AmountInput v-model="okxDraft" :min="0" class="w-44!" />
       </div>
-    </div>
-
-    <div class="flex flex-wrap items-end gap-2">
-      <div v-if="!isOkx">
-        <label class="mb-1 block text-xs text-ink-muted">HTX 余额</label>
-        <AmountInput v-model="htxDraft" :min="0" class="w-36!" />
-      </div>
-      <div v-else>
-        <label class="mb-1 block text-xs text-ink-muted">OKX 余额</label>
-        <AmountInput v-model="okxDraft" :min="0" class="w-36!" />
-      </div>
-      <el-button plain @click="saveBalances">保存余额</el-button>
-      <el-button
-        v-if="!isOkx"
-        type="warning"
-        :disabled="!status.plan.needsAction"
-        @click="handleOverflow"
-      >
-        执行溢流转存
+      <el-button type="primary" @click="saveBalances">保存余额</el-button>
+      <el-button v-if="!isOkx" :disabled="!status.plan.needsAction" @click="handleOverflow">
+        溢流转存
       </el-button>
     </div>
 
-    <p v-if="!isOkx && status.plan.needsAction" class="text-xs text-ink-muted">
-      {{ status.plan.reason }}
-    </p>
-
-    <div v-if="!isOkx" class="space-y-3 border-t border-surface-line pt-3">
-      <div>
-        <label class="mb-1 block text-xs text-ink-muted">打卡 / 补录日期</label>
-        <el-date-picker
-          v-model="checkInDate"
-          type="date"
-          value-format="YYYY-MM-DD"
-          :clearable="false"
-          :disabled-date="disableFutureDate"
-          placeholder="选择日期"
-          class="w-44!"
-        />
-        <p class="mt-1 text-xs text-ink-muted">
-          每日一次：买了 = 支付宝 ¥{{ period.dailyCostCny }}→+{{ period.rewardUsdt }}U；未购买 =
-          不计花费
-        </p>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <span v-if="!hasCheckInDate" class="rounded-lg bg-risk-soft px-2 py-1 text-xs text-risk">
-          请先选择日期
-        </span>
-        <span
-          v-else-if="dateAlreadyRecorded"
-          class="rounded-lg bg-safe-soft px-2 py-1 text-xs text-safe"
-        >
-          {{ checkInDate }} 已打卡
-        </span>
-        <span v-else class="rounded-lg bg-risk-soft px-2 py-1 text-xs text-risk">
-          {{ isBackfill ? '待补录' : '今日未打卡' }} · {{ checkInDate }}
-        </span>
-
-        <el-button :disabled="!canCheckIn" @click="checkIn('none')">
-          {{ isBackfill ? '补录：未购买' : '未购买' }}
-        </el-button>
-        <el-button type="primary" :disabled="!canCheckIn" @click="checkIn('hit')">
-          {{ isBackfill ? '补录：买了' : '买了（支付宝¥1→+1U）' }}
-        </el-button>
-      </div>
-
-      <div class="space-y-2">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-xs font-medium text-ink">一元购记录 · 最近打卡</p>
-          <div class="flex flex-wrap items-center gap-2">
-            <el-radio-group v-model="tableScope" size="small">
-              <el-radio-button value="month">
-                {{ period.monthKey }}（{{ period.monthLabel }}）
-              </el-radio-button>
-              <el-radio-button value="total">累计总和</el-radio-button>
-            </el-radio-group>
-            <p class="text-xs text-ink-muted">
-              {{ tableScope === 'month' ? period.monthKey : '全部' }}
-              {{ yuanGouTable.length }} 天 · 花费 {{ formatMoney(tableStats.spendCny, 'CNY') }} ·
-              买到
-              {{ formatMoney(tableStats.gotUsdt, 'USDT') }}
-            </p>
+    <div v-if="!isOkx && yuanGouEnabled" class="space-y-8">
+      <div class="grid gap-8 md:grid-cols-2">
+        <div class="space-y-4">
+          <div class="flex items-center justify-between gap-4">
+            <h3 class="section-title">{{ period.monthKey }}</h3>
+            <div class="flex gap-2">
+              <el-button @click="shiftSelectedMonth(-1)">上月</el-button>
+              <el-button :disabled="!canGoNextMonth" @click="shiftSelectedMonth(1)">下月</el-button>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-6 text-[14px] sm:grid-cols-4">
+            <div>
+              <p class="text-ink-muted">花费</p>
+              <p class="stat-num mt-1 font-medium text-ink">
+                {{ formatMoney(period.month.spendCny, 'CNY') }}
+              </p>
+            </div>
+            <div>
+              <p class="text-ink-muted">USDT</p>
+              <p class="stat-num mt-1 font-medium text-ink">
+                {{ formatMoney(period.month.gotUsdt, 'USDT') }}
+              </p>
+            </div>
+            <div>
+              <p class="text-ink-muted">净盈亏</p>
+              <p class="stat-num mt-1 font-medium" :class="quoteToneClass(period.month.netCny)">
+                {{ formatMoney(period.month.netCny, 'CNY') }}
+              </p>
+            </div>
+            <div>
+              <p class="text-ink-muted">天数</p>
+              <p class="stat-num mt-1 font-medium text-ink">
+                {{ period.month.hitDays }} / {{ period.month.noneDays }}
+              </p>
+            </div>
           </div>
         </div>
-        <el-table
-          :data="yuanGouTable"
-          stripe
-          size="small"
-          empty-text="暂无打卡记录"
-          max-height="360"
-          class="w-full"
-        >
-          <el-table-column prop="date" label="日期" min-width="110" sortable />
+
+        <div class="space-y-4">
+          <h3 class="section-title">累计</h3>
+          <div class="grid grid-cols-2 gap-6 text-[14px] sm:grid-cols-4">
+            <div>
+              <p class="text-ink-muted">花费</p>
+              <p class="stat-num mt-1 font-medium text-ink">
+                {{ formatMoney(period.total.spendCny, 'CNY') }}
+              </p>
+            </div>
+            <div>
+              <p class="text-ink-muted">USDT</p>
+              <p class="stat-num mt-1 font-medium text-ink">
+                {{ formatMoney(period.total.gotUsdt, 'USDT') }}
+              </p>
+            </div>
+            <div>
+              <p class="text-ink-muted">净盈亏</p>
+              <p class="stat-num mt-1 font-medium" :class="quoteToneClass(period.total.netCny)">
+                {{ formatMoney(period.total.netCny, 'CNY') }}
+              </p>
+            </div>
+            <div>
+              <p class="text-ink-muted">天数</p>
+              <p class="stat-num mt-1 font-medium text-ink">
+                {{ period.total.hitDays }} / {{ period.total.noneDays }}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-end gap-4">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">打卡日期</label>
+          <el-date-picker
+            v-model="checkInDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :clearable="false"
+            :disabled-date="disableFutureDate"
+            class="w-44!"
+          />
+        </div>
+        <el-button :disabled="!canCheckIn" @click="checkIn('none')">未购买</el-button>
+        <el-button type="primary" :disabled="!canCheckIn" @click="checkIn('hit')">买了</el-button>
+        <span v-if="dateAlreadyRecorded" class="text-[14px] text-ink-muted">已打卡</span>
+      </div>
+
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <h3 class="section-title">打卡记录</h3>
+          <el-radio-group v-model="tableScope">
+            <el-radio-button value="month">{{ period.monthKey }}</el-radio-button>
+            <el-radio-button value="total">累计</el-radio-button>
+          </el-radio-group>
+        </div>
+
+        <el-table :data="yuanGouTable" empty-text="暂无记录" max-height="360" class="w-full">
+          <el-table-column prop="date" label="日期" min-width="116" sortable />
           <el-table-column label="状态" min-width="96">
             <template #default="{ row }">
-              <span :class="outcomeOf(row) === 'hit' ? 'text-safe' : 'text-ink-muted'">
+              <span :class="outcomeOf(row) === 'hit' ? 'text-ink' : 'text-ink-muted'">
                 {{ statusLabel(row) }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="花费" min-width="80" align="right">
+          <el-table-column label="花费" min-width="88" align="right">
             <template #default="{ row }">
-              {{ outcomeOf(row) === 'none' ? '—' : `¥${asYuanGouRow(row).cost_cny}` }}
+              <span class="stat-num">
+                {{ outcomeOf(row) === 'none' ? '—' : `¥${asYuanGouRow(row).cost_cny}` }}
+              </span>
             </template>
           </el-table-column>
-          <el-table-column label="到账" min-width="80" align="right">
+          <el-table-column label="到账" min-width="88" align="right">
             <template #default="{ row }">
-              {{ outcomeOf(row) === 'none' ? '—' : `${asYuanGouRow(row).got_usdt} U` }}
+              <span class="stat-num">
+                {{ outcomeOf(row) === 'none' ? '—' : `${asYuanGouRow(row).got_usdt} U` }}
+              </span>
             </template>
           </el-table-column>
-          <el-table-column label="扣款来源" min-width="96">
+          <el-table-column label="来源" min-width="96">
             <template #default="{ row }">
               {{ outcomeOf(row) === 'none' ? '—' : fundedLabel(asYuanGouRow(row).funded_from) }}
             </template>
           </el-table-column>
-          <el-table-column label="登记时间" min-width="140">
+          <el-table-column label="时间" min-width="148">
             <template #default="{ row }">
-              {{ formatRecordTime(asYuanGouRow(row).created_at) }}
+              <span class="stat-num text-ink-muted">
+                {{ formatRecordTime(asYuanGouRow(row).created_at) }}
+              </span>
             </template>
           </el-table-column>
-          <el-table-column label="备注" min-width="160" show-overflow-tooltip>
+          <el-table-column label="修正" min-width="116" fixed="right">
             <template #default="{ row }">
-              {{
-                noteLabel(row) +
-                (String(asYuanGouRow(row).note).includes('补录') && !noteLabel(row).includes('补录')
-                  ? '（补录）'
-                  : '')
-              }}
-            </template>
-          </el-table-column>
-          <el-table-column label="修正" min-width="110" fixed="right">
-            <template #default="{ row }">
-              <el-button
-                v-if="outcomeOf(row) === 'hit'"
-                link
-                type="warning"
-                size="small"
-                @click="reviseRow(row, 'none')"
-              >
-                改为未购买
-              </el-button>
-              <el-button v-else link type="primary" size="small" @click="reviseRow(row, 'hit')">
-                改为买了
-              </el-button>
+              <div class="intent-actions">
+                <el-button v-if="outcomeOf(row) === 'hit'" link @click="reviseRow(row, 'none')">
+                  改为未购买
+                </el-button>
+                <el-button v-else link type="primary" @click="reviseRow(row, 'hit')">
+                  改为买了
+                </el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
       </div>
     </div>
 
-    <ul
-      v-if="!isOkx && store.cryptoOps.overflow_log.length"
-      class="space-y-2 border-t border-surface-line pt-3"
-    >
-      <li class="text-xs font-medium text-ink">溢流日志</li>
-      <li
-        v-for="item in store.cryptoOps.overflow_log.slice(0, 5)"
-        :key="item.id"
-        class="flex flex-wrap justify-between gap-2 text-xs text-ink-muted"
-      >
-        <span>
-          {{ item.created_at.slice(0, 10) }} ·
-          {{ item.executed ? `转 ${item.amount} U` : '暂缓' }}
-        </span>
-        <span>HTX {{ item.htx_before }} → {{ item.htx_after }}</span>
-      </li>
-    </ul>
+    <div v-if="!isOkx && store.cryptoOps.overflow_log.length" class="space-y-3">
+      <h3 class="section-title">溢流日志</h3>
+      <ul class="space-y-2 text-[14px] text-ink-muted">
+        <li
+          v-for="item in store.cryptoOps.overflow_log.slice(0, 5)"
+          :key="item.id"
+          class="flex flex-wrap justify-between gap-4"
+        >
+          <span class="stat-num">
+            {{ item.created_at.slice(0, 10) }} ·
+            {{ item.executed ? `转 ${item.amount} U` : '暂缓' }}
+          </span>
+          <span class="stat-num">HTX {{ item.htx_before }} → {{ item.htx_after }}</span>
+        </li>
+      </ul>
+    </div>
 
     <HtxDailyYieldDialog
       v-model:visible="yieldDialogVisible"

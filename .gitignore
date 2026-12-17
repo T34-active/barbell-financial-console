@@ -12,6 +12,35 @@ dist
 dist-ssr
 *.local
 
+# 环境变量：开发/生产配置入库（npm run dev / npm run build 分别读取），
+# 个人覆盖用 .env*.local（不入库）；裸 .env 也不入库，避免误提交本机地址。
+.env
+.env.*
+!.env.development
+!.env.production
+
+# 生产账本（server/index.mjs 的 DATA_DIR）
+data
+
+# 开发期真实账本（种子结构见 share/pbfc-finance/）
+public/pbfc-finance/
+
+# 税务归档（身份信息 / 日后 PDF）
+tax/
+
+# 含公网 IP、凭据路径的本机运维手记
+DEPLOY.md
+
+# 本地草稿与终端截图
+.learnings/ch5-draft.md
+.learnings/*.png
+
+# Java 构建产物
+backend/target
+
+# 本地发布包（jar / zip，不上传仓库）
+release
+
 # unplugin 自动生成（npm run codegen / build 会重建）
 src/components.d.ts
 src/auto-imports.d.ts
@@ -19,10 +48,6 @@ src/auto-imports.d.ts
 
 # gh pr create 临时正文
 .github/pr-body-temp.md
-
-# 个人账本只留在本机，不要提交
-public/pbfc-finance/
-public/pbfc-finance.json
 
 # Editor directories and files
 .vscode/*

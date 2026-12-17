@@ -15,7 +15,6 @@ interface LedgerRow {
   typeLabel: string
   amount: number
   detail: string
-  tags: string[]
 }
 
 const store = useFinanceStore()
@@ -34,7 +33,10 @@ function extraModeLabel(mode: ExtraIncomeRecord['mode']) {
   return map[mode]
 }
 
-function salaryLine(row: SalaryAllocationRecord, key: SalaryAllocationRecord['lines'][number]['key']) {
+function salaryLine(
+  row: SalaryAllocationRecord,
+  key: SalaryAllocationRecord['lines'][number]['key'],
+) {
   return row.lines.find((line) => line.key === key)?.amount ?? 0
 }
 
@@ -48,13 +50,6 @@ function salaryDetail(row: SalaryAllocationRecord) {
   ].join(' · ')
 }
 
-function salaryTags(row: SalaryAllocationRecord) {
-  const tags: string[] = [row.mode === 'divert_to_seed' ? '转美股种子' : '补安全垫']
-  if (row.pe_guard_active) tags.push('观察仓')
-  if (row.fun_fund_carried) tags.push('快乐已结转')
-  return tags
-}
-
 const rows = computed<LedgerRow[]>(() => {
   const salaryRows: LedgerRow[] = store.salary.history.map((item) => ({
     id: item.id,
@@ -65,7 +60,6 @@ const rows = computed<LedgerRow[]>(() => {
     typeLabel: '工资入账',
     amount: item.salary,
     detail: salaryDetail(item),
-    tags: salaryTags(item),
   }))
   const extraRows: LedgerRow[] = (store.salary.extra_income_history ?? []).map((item) => ({
     id: item.id,
@@ -76,19 +70,19 @@ const rows = computed<LedgerRow[]>(() => {
     typeLabel: '额外收入',
     amount: item.amount,
     detail: `${item.note} · ${extraModeLabel(item.mode)}`,
-    tags: [],
   }))
-  const remitRows: LedgerRow[] = (store.salary.remit_history ?? []).map((item: UsSeedRemitRecord) => ({
-    id: item.id,
-    kind: 'remit',
-    direction: 'out',
-    at: item.remitted_at,
-    period: item.remitted_at.slice(0, 7),
-    typeLabel: '美股种子汇出',
-    amount: item.amount,
-    detail: item.note,
-    tags: ['出账'],
-  }))
+  const remitRows: LedgerRow[] = (store.salary.remit_history ?? []).map(
+    (item: UsSeedRemitRecord) => ({
+      id: item.id,
+      kind: 'remit',
+      direction: 'out',
+      at: item.remitted_at,
+      period: item.remitted_at.slice(0, 7),
+      typeLabel: '美股种子汇出',
+      amount: item.amount,
+      detail: item.note,
+    }),
+  )
   return [...salaryRows, ...extraRows, ...remitRows].sort((a, b) =>
     a.at < b.at ? 1 : a.at > b.at ? -1 : 0,
   )
@@ -96,56 +90,26 @@ const rows = computed<LedgerRow[]>(() => {
 </script>
 
 <template>
-  <section class="panel px-4 py-5 md:px-5">
-    <h2 class="text-base font-semibold">出入账历史</h2>
-    <p class="mt-1 text-xs text-ink-muted">工资、额外收入为入账；美股种子汇出为出账。</p>
-    <el-table
-      :data="rows"
-      stripe
-      size="small"
-      empty-text="暂无记录。入账或汇出后将显示在这里。"
-      class="mt-3 w-full"
-    >
-      <el-table-column label="日期" min-width="150">
+  <section class="space-y-6">
+    <h2 class="section-title">出入账历史</h2>
+    <el-table :data="rows" empty-text="暂无记录" class="w-full">
+      <el-table-column label="日期" min-width="156">
         <template #default="{ row }">
-          {{ formatBeijingDateTime(row.at) }}
+          <span class="stat-num text-ink-muted">{{ formatBeijingDateTime(row.at) }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="period" label="账期" min-width="90" />
-      <el-table-column label="方向" min-width="70">
+      <el-table-column prop="period" label="账期" min-width="96" />
+      <el-table-column prop="typeLabel" label="类型" min-width="124" />
+      <el-table-column label="金额" min-width="124" align="right">
         <template #default="{ row }">
-          <span
-            class="rounded px-2 py-0.5 text-xs"
-            :class="row.direction === 'in' ? 'bg-safe-soft text-safe' : 'bg-risk-soft text-risk'"
-          >
-            {{ row.direction === 'in' ? '入账' : '出账' }}
-          </span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="typeLabel" label="类型" min-width="120" />
-      <el-table-column label="金额" min-width="120" align="right">
-        <template #default="{ row }">
-          <span :class="row.direction === 'out' ? 'text-risk' : ''">
+          <span class="stat-num" :class="row.direction === 'out' ? 'text-alert' : 'text-ink'">
             {{ row.direction === 'out' ? '−' : '+' }}{{ moneyInBase(row.amount, 'CNY') }}
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="明细" min-width="280" show-overflow-tooltip>
+      <el-table-column label="明细" min-width="260" show-overflow-tooltip>
         <template #default="{ row }">
-          {{ row.detail }}
-        </template>
-      </el-table-column>
-      <el-table-column label="标记" min-width="160">
-        <template #default="{ row }">
-          <div class="flex flex-wrap gap-1">
-            <span
-              v-for="tag in row.tags"
-              :key="tag"
-              class="rounded bg-surface-tint px-2 py-0.5 text-xs text-ink-muted"
-            >
-              {{ tag }}
-            </span>
-          </div>
+          <span class="text-ink-muted">{{ row.detail }}</span>
         </template>
       </el-table-column>
     </el-table>

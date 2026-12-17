@@ -1,127 +1,104 @@
-# Personal Barbell Financial Console
+# Barbell Financial Console
 
-跨币种（CNY / HKD / USD）、多账户个人资产控制台，遵循塔勒布哑铃策略（Barbell Strategy）。
+自托管的个人资产负债与工资分配控制台。把资产按「安全端 / 进攻端 / 中性 / 加密」分池，工资按比例自动拆分，多人使用各自独立账本；行情取腾讯财经、新浪、东方财富三源。
 
-在线预览：<https://t34-active.github.io/barbell-financial-console/>
+- 前端：Vue 3 + TypeScript + Vite + UnoCSS + Element Plus
+- 后端：Spring Boot 3 + MySQL 8 + Flyway
+- 部署：nginx 反代 + systemd，单机即可跑
 
-## 技术栈
+## 功能
 
-- Vue 3 + TypeScript + Vite
-- UnoCSS（原子化样式 + Carbon Icons）
-- Pinia + LocalStorage 持久化
-- Vue Router
-- Element Plus（`unplugin-vue-components` / `unplugin-auto-import` 按需引入）
+- **总览**：资产分池、安全线、恐惧贪婪指数、月度脉搏
+- **工资分配**：按比例拆分工资（给爸妈 / 安全垫 / 美股种子 / 快乐基金 / 旅游基金），支持发薪日、结转、汇款记录
+- **账户**：人民币池、港币池、美股持仓（现价自动拉取）、券商现金、加密池
+- **行情**：腾讯财经主源 → 新浪兜底（唯一带盘前/盘后价） → 东方财富再兜底
+- **多用户**：邀请码注册、管理员重置密码，每个账号的数据按 `user_id` 隔离
 
-## 开发
+## 快速开始（前端）
+
+需要 Node.js 22+ 和 npm。
 
 ```bash
 npm install
 npm run dev
 ```
 
-`src/components.d.ts`、`src/auto-imports.d.ts`、`.eslintrc-auto-import.json` 由 unplugin 自动生成，已写入 `.gitignore`，**不要提交**。克隆后 `npm run build` 会先跑 `npm run codegen`；`npm run dev` 也会在本机生成上述文件。
+打开 <http://localhost:8888>。
 
-## 构建
+- `.env.development` 中 `VITE_API_TARGET` 为空时，前端运行在**本地 mock 模式**：数据存浏览器 localStorage，不需要后端，方便先看界面。
+- 需要连真实后端时，把 `VITE_API_TARGET` 改成后端地址（例如 `http://127.0.0.1:8081`）后重启 `npm run dev`。
+
+## 后端
+
+需要 Java 17、Maven 3.9+、MySQL 8。
 
 ```bash
-npm run build
-npm run preview
+mysql -uroot -p -e "CREATE DATABASE pbfc CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+cd backend
+APP_DB_PASSWORD=your-db-password APP_JWT_SECRET=$(openssl rand -base64 48) mvn spring-boot:run
 ```
 
-本地构建的资源前缀是 `/`。要复现线上包，先设置 `GITHUB_PAGES=true` 再构建，产物会挂在 `/barbell-financial-console/` 下，并带一份 `404.html` 供子页面刷新。
+Flyway 会自动建表。主要环境变量：
 
-## GitHub Pages
+| 变量 | 说明 |
+| --- | --- |
+| `APP_DB_URL` / `APP_DB_USERNAME` / `APP_DB_PASSWORD` | MySQL 连接 |
+| `APP_JWT_SECRET` | JWT 签名密钥，至少 32 字节 |
+| `APP_BOOTSTRAP_USERNAME` / `APP_BOOTSTRAP_PASSWORD` | 仅在 `app_user` 表为空时创建初始账号 |
+| `APP_REGISTER_INVITE_CODE` | 邀请码注册；留空 = 关闭注册 |
+| `APP_ADMIN_TOKEN` | 管理员重置密码令牌；留空 = 关闭该接口 |
+| `APP_HOST` / `APP_PORT` | 默认 `127.0.0.1:8081`，由 nginx 反代 |
+| `APP_CORS_ORIGINS` | 同源部署留空；前后端分域时填前端 Origin |
 
-推送到 `main` 后，[`.github/workflows/pages.yml`](.github/workflows/pages.yml) 会执行 `npm ci` 与 `npm run build`（`GITHUB_PAGES=true`），把 `dist` 发到：
+首次启动用 bootstrap 账号登录，登录后在设置页改密码。开启邀请码后，登录页会出现「使用邀请码注册」；管理员帮同事重置密码：
 
-<https://t34-active.github.io/barbell-financial-console/>
+```bash
+curl -X POST https://finance.example.com/api/auth/admin/reset-password \
+  -H 'Content-Type: application/json' \
+  -H "X-Admin-Token: $APP_ADMIN_TOKEN" \
+  -d '{"username":"同事账号","new_password":"至少8位的新密码"}'
+```
 
-Pages 只托管静态文件。
+## 打包
 
-- 打开后是空种子；账本写在这台浏览器的 LocalStorage，清站点数据会丢
-- `public/pbfc-finance/` 在 `.gitignore` 里，本机账本不会出现在线上
-- 新浪行情、东财净值、天天基金检索、CNN 恐贪走 Vite 开发代理，静态站没有这层代理，刷新行情会失败
-- 改了依赖要一并提交 `package-lock.json`，否则 Actions 里的 `npm ci` 会失败
+```bash
+npm run build            # 前端产物在 dist/
+cd backend
+mvn -q -DskipTests package   # 后端产物在 backend/target/*.jar
+```
+
+## 部署
+
+`deploy/` 提供了 nginx 配置、systemd 单元和环境变量示例，基本步骤：
+
+1. 前端 `dist/` 放到 nginx 的 `root`（示例 `/srv/pbfc/dist`）
+2. 后端 jar 放到 `/deploy/java/run/pbfc-backend.jar`，环境变量写入 `/etc/pbfc/backend.env`
+3. nginx 反代 `/api/` 到 `127.0.0.1:8081`，并保留 `/api/tencent`、`/api/sina-hq`、`/api/em-quote` 三个行情路径
+4. 公网访问建议配 HTTPS（certbot 或云厂商证书）+ 安全组限制来源 IP；纯 HTTP 下账号密码是明文传输
 
 ## 目录结构
 
 ```
-src/
-  types/finance.ts      # Schema 类型
-  data/seed.ts          # 初始种子数据
-  stores/finance.ts     # Pinia 状态 / 哑铃 / 工资分配
-  utils/salary-allocation.ts  # 百分比拆分与补仓规则
-  components/           # 跨页公共组件（卡片 / 输入框 / 汇率条等）
-  views/                # 按路由分目录：index.vue + 页面专属 components/
-  layouts/              # PC + H5 响应式壳层
+src/          前端（视图、组件、store、工具）
+backend/      Spring Boot 后端（Flyway 迁移、JWT、多用户）
+deploy/       nginx / systemd / env 示例
+server/       可选的 Node BFF（没有 Java 时兜底）
+share/        账本 JSON 模板
 ```
 
-账户页为 `/accounts/rmb|hkd|us|neutral` 子路由；GitHub Pages 深链依赖构建时生成的 `404.html`。
+## 数据与隐私
 
-## 数据说明
+- 账本存在自己的 MySQL 里，按用户隔离；仓库中的初始数据是演示值，不含真实账本
+- 备份：`mysqldump`；前端设置页也支持导出 / 导入 JSON
 
-- 基准币种默认 `HKD`，可在设置页切换
-- 汇丰安全红线默认 `10000 HKD`
-- 汇率以 HKD 为中转：`fx_to_hkd`
-- 工资默认比例：爸妈 30% / 安全垫 25% / 美股种子 35% / 快乐基金 10% / 旅游基金 0%
-- 应急备用金目标 `20000 CNY`：满额后安全垫份额并入进攻端；跌破后自动回溯补仓
-- 黄金 ETF 归入中性池，不计入安全端
-- 快乐基金进独立口袋，月末强制结转（50/50 或全额进攻）
-- 旅游基金暂存余利宝吃利息，出行时再花；不计入储蓄率
-- 纳指 PE 高估保险丝：进攻份额暂扣现金观察仓
-- 总览展示本月实际储蓄率（安全垫+进攻份额）/工资
-- 本地键名：`pbfc-finance`
-- 设置页支持「导出 / 导入备份 JSON」
-- 真实余额写在 `public/pbfc-finance/`，该目录已加入 `.gitignore`，不会进入 Git
-- 空文件结构见 `share/pbfc-finance/`。克隆后没有本地账本时，应用使用 `src/data/seed.ts` 里的空种子
+## 开发
 
-## 数据备份（当前已实现）
-
-| 类型 | 存放位置 | 风险 | 做法 |
-|------|----------|------|------|
-| 代码 | 本公开仓库 | 换机丢代码 | `git commit` + `git push` |
-| 财务数据 | 本机 `public/pbfc-finance/` 与浏览器 LocalStorage `pbfc-finance` | 清缓存 / 换设备会丢 | 设置页导出 JSON → 网盘/U 盘；需要时导入。不要 `git add` 账本 |
-
-现阶段**不需要数据库**。导出的是完整财务快照，导入前会二次确认覆盖。开发时自动同步仍会写入 `public/pbfc-finance/`，这些文件只留在你自己的电脑上。
-
-## 未来同步构想（设计笔记，未实现）
-
-目标：小程序侧录入 → 云上只存密文 → 本地控制台拉取并解密 → 写入 LocalStorage。  
-加密解决「别人看不懂」；同步解决「密文存在哪、谁写谁读」。两者分开设计。
-
-### 密钥模型（混合加密）
-
-不要「每操作换一对公私钥」——那样旧数据无法解密。
-
-1. **长期身份密钥对**：私钥只留在本地控制台；公钥放进小程序
-2. **每次操作生成临时 AES 密钥**：加密本次变更载荷
-3. **用公钥包裹该 AES 密钥**：云上只存「密文 + 被包裹的密钥」
-4. 本地用私钥解开 AES 密钥，再解密还原操作
-
-这样既做到「每操作新对称密钥」，又能长期解密历史记录。
-
-```text
-小程序录入
-  → AES 加密本次变更
-  → 公钥包裹 AES 密钥
-  → 写入中转箱（密文包）
-
-本地控制台
-  → 拉取未消费的密文包
-  → 私钥解 AES 密钥
-  → 解密并合并进 LocalStorage
+```bash
+npm run lint
+npm run build
+cd backend && mvn test
 ```
 
-### 建议的同步范围（待定稿）
+## License
 
-- **方向（倾向）**：单向 — 小程序 → 本地控制台（小程序当记账入口，电脑当主账本）
-- **中转（倾向）**：微信小程序云开发（云数据库或云存储一个密文队列）
-- **不做**：传统 MySQL/Supabase；双向实时冲突合并（除非以后明确需要）
-
-### 待拍板
-
-- [ ] 同步方向：仅小程序→本地，还是双向
-- [ ] 密文中转：微信云开发 / 自建对象存储 / 继续仅手动 JSON
-- [ ] 事件粒度：整包快照 vs 增量操作日志（`op_id` + 幂等合并）
-
-确认后另开实现任务；本 README 仅作备忘，避免想法丢失。
+[MIT](./LICENSE)

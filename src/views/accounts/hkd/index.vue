@@ -85,7 +85,7 @@ function setHkdTermLock(
 function breakHkdTermLock(account: PoolAccount) {
   try {
     store.breakTermLock('hkd_pool', account.id)
-    ElMessage.success(`${account.name} 已提前支取，未计入定期利息`)
+    ElMessage.success(`${account.name} 已提前支取`)
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
     throw error
@@ -95,9 +95,7 @@ function breakHkdTermLock(account: PoolAccount) {
 function creditHkdTerm(account: PoolAccount, interest: number) {
   try {
     store.creditTermMaturity('hkd_pool', account.id, interest)
-    ElMessage.success(
-      `${account.name} 已入账利息 ${formatMoney(interest, account.currency)}，锁仓已解除`,
-    )
+    ElMessage.success(`${account.name} 已入账利息 ${formatMoney(interest, account.currency)}`)
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
     throw error
@@ -155,14 +153,13 @@ function savePoolYield(id: string, yieldRate: number) {
 </script>
 
 <template>
-  <section class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <p class="text-xs text-ink-muted">
-        按银行 App 改账面余额。转到池内其他账户会两边一起改；跨币种填实际到账。可新增账户。
-      </p>
-      <el-button type="primary" plain @click="openAddHkd">新增港币账户</el-button>
+  <section class="space-y-12">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h2 class="section-title">港币池</h2>
+      <el-button type="primary" @click="openAddHkd">新增账户</el-button>
     </div>
-    <div class="grid gap-3 sm:grid-cols-2">
+
+    <div class="grid gap-6 sm:grid-cols-2">
       <PoolAccountCard
         v-for="account in store.accounts.hkd_pool"
         :key="account.id"
@@ -181,9 +178,7 @@ function savePoolYield(id: string, yieldRate: number) {
         @remove="removeHkd(account)"
       />
     </div>
-    <p v-if="!store.accounts.hkd_pool.length" class="text-sm text-ink-muted">
-      暂无港币账户，点右上角新增
-    </p>
+    <p v-if="!store.accounts.hkd_pool.length" class="text-[14px] text-ink-muted">暂无账户</p>
 
     <el-dialog
       v-model="addHkdVisible"
@@ -192,15 +187,10 @@ function savePoolYield(id: string, yieldRate: number) {
       class="max-w-md"
       destroy-on-close
     >
-      <div class="space-y-4">
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">银行编号</label>
-          <el-select
-            v-model="hkdForm.code"
-            filterable
-            placeholder="输入编号或银行名，如 387 / 众安"
-            class="w-full!"
-          >
+      <div class="space-y-5">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">银行</label>
+          <el-select v-model="hkdForm.code" filterable placeholder="387 / 众安" class="w-full!">
             <el-option
               v-for="bank in hkBanks"
               :key="bank.code"
@@ -208,16 +198,13 @@ function savePoolYield(id: string, yieldRate: number) {
               :value="bank.code"
             />
           </el-select>
-          <p class="mt-1 text-xs text-ink-muted">
-            香港银行编号，例如 387 众安银行、012 中国银行（香港）
-          </p>
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">初始余额（HKD）</label>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">初始余额 (HKD)</label>
           <AmountInput v-model="hkdForm.amount" :min="0" class="w-full!" />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">年化收益率（%，可选）</label>
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">年化 (%)</label>
           <el-input-number
             v-model="hkdForm.yieldPct"
             :min="0"
@@ -228,9 +215,9 @@ function savePoolYield(id: string, yieldRate: number) {
             class="w-full!"
           />
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">备注（可选）</label>
-          <el-input v-model="hkdForm.note" placeholder="可选备注" maxlength="64" />
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">备注</label>
+          <el-input v-model="hkdForm.note" maxlength="64" />
         </div>
       </div>
       <template #footer>

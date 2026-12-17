@@ -32,5 +32,25 @@
     "htx_target_balance": 199,
     "htx_overflow_min_transfer": 2,
     "okx_yield_rate": 0.0224
+  },
+  "incerto_contract": {
+    "enabled": false,
+    "start_date": "2026-01-01",
+    "end_date": "2026-03-31",
+    "mid_checkpoint": "2026-02-15",
+    "biweekly_hearing": true,
+    "career_track": "示例 · 职业主轨",
+    "failure_definition": "到期末仍未拿下主轨的关键能力",
+    "penalty": "示例：失败后在 30 天内只做已有交付，主动找上级做一次 15 分钟对齐，确认下一阶段能承担的职责并记录原话",
+    "asset_summary": "目标约 70% 安全 / 30% 进攻；进攻内 80% 分红林迪（KO/SCHD）/ 20% 高凸性；快乐/旅游真花；加密保持可归零小仓",
+    "career_summary": "把 70% 的时间投在能积累主轨能力的事上，30% 留给可选性探索",
+    "safe_target_ratio": 0.7,
+    "risk_target_ratio": 0.3,
+    "dividend_of_risk_target": 0.8,
+    "dividend_asset_ids": ["ko", "schd"],
+    "convex_asset_ids": ["qqq", "qqqm"],
+    "hearings": [],
+    "penalty_triggered": false,
+    "consecutive_empty_hearings": 0
   }
 }

@@ -4,9 +4,12 @@ import type {
   BaseCurrency,
   FinanceRules,
   FundDailyPnl,
+  IncertoContract,
   LiveFxSnapshot,
   PoolAccount,
 } from '@/types/finance'
+import { appendHearing, normalizeIncertoContract } from '@/utils/incerto-contract'
+import { todayBeijingDate } from '@/utils/datetime'
 import { div, round, sub } from '@/utils/decimal'
 import { isNavFundAccount } from '@/utils/fund-nav'
 import {
@@ -270,6 +273,7 @@ export function createMarket(
   }
 
   function updateSettings(partial: Partial<AppSettings>) {
+    const prevIncerto = normalizeIncertoContract(settings.value.incerto_contract)
     settings.value = {
       ...settings.value,
       ...partial,
@@ -278,7 +282,51 @@ export function createMarket(
         : settings.value.fx_to_hkd,
       rules: partial.rules ? { ...settings.value.rules, ...partial.rules } : settings.value.rules,
       asset_classification: partial.asset_classification ?? settings.value.asset_classification,
+      incerto_contract: partial.incerto_contract
+        ? normalizeIncertoContract({
+            ...prevIncerto,
+            ...partial.incerto_contract,
+            hearings: partial.incerto_contract.hearings ?? prevIncerto.hearings,
+          })
+        : prevIncerto,
     }
+  }
+
+  function updateIncertoContract(partial: Partial<IncertoContract>) {
+    const current = normalizeIncertoContract(settings.value.incerto_contract)
+    settings.value.incerto_contract = normalizeIncertoContract({
+      ...current,
+      ...partial,
+      hearings: partial.hearings ?? current.hearings,
+    })
+  }
+
+  function addIncertoHearing(note: string, date = todayBeijingDate()) {
+    const current = normalizeIncertoContract(settings.value.incerto_contract)
+    settings.value.incerto_contract = appendHearing(current, note, date)
+    return settings.value.incerto_contract
+  }
+
+  function triggerIncertoPenalty() {
+    const current = normalizeIncertoContract(settings.value.incerto_contract)
+    if (current.penalty_triggered) return current
+    settings.value.incerto_contract = {
+      ...current,
+      penalty_triggered: true,
+      penalty_triggered_at: dayjs().toISOString(),
+    }
+    return settings.value.incerto_contract
+  }
+
+  function clearIncertoPenalty() {
+    const current = normalizeIncertoContract(settings.value.incerto_contract)
+    settings.value.incerto_contract = {
+      ...current,
+      penalty_triggered: false,
+      penalty_triggered_at: undefined,
+      consecutive_empty_hearings: 0,
+    }
+    return settings.value.incerto_contract
   }
 
   function updateFxRate(currency: BaseCurrency, rate: number) {
@@ -362,6 +410,10 @@ export function createMarket(
     ensureDailyGoldFundNav,
     updateRules,
     updateSettings,
+    updateIncertoContract,
+    addIncertoHearing,
+    triggerIncertoPenalty,
+    clearIncertoPenalty,
     updateFxRate,
     applyLiveFxQuotes,
     refreshLiveFxRates,

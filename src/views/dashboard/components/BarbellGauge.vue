@@ -8,11 +8,13 @@ import type { ComposeOption } from 'echarts/core'
 import type { PieSeriesOption } from 'echarts/charts'
 import type { LegendComponentOption, TooltipComponentOption } from 'echarts/components'
 import VChart from 'vue-echarts'
+import AppIcon from '@/components/common/AppIcon.vue'
 import type { BarbellPart, BarbellSleeve } from '@/types/finance'
 import { useFinanceStore } from '@/stores/finance'
 import { useFinanceFormat } from '@/composables/useFinanceFormat'
 import { useTheme } from '@/composables/useTheme'
-import { div } from '@/utils/decimal'
+import { add, div, sub } from '@/utils/decimal'
+import { normalizeIncertoContract, resolveRiskStyle } from '@/utils/incerto-contract'
 
 use([PieChart, TooltipComponent, LegendComponent, LabelLayout, CanvasRenderer])
 
@@ -22,27 +24,23 @@ const store = useFinanceStore()
 const { money, percent } = useFinanceFormat()
 const { isDark } = useTheme()
 
-const SLEEVE_META: Record<
-  BarbellSleeve,
-  { name: string; colorKey: string; fallback: string; shades: string[] }
-> = {
+const contract = computed(() => normalizeIncertoContract(store.settings.incerto_contract))
+
+const SLEEVE_META: Record<BarbellSleeve, { name: string; colorKey: string; fallback: string }> = {
   safe: {
     name: '安全端',
-    colorKey: '--safe',
-    fallback: '#0f766e',
-    shades: ['#0f766e', '#14b8a6', '#2dd4bf', '#5eead4', '#99f6e4', '#115e59'],
+    colorKey: '--ink',
+    fallback: '#181818',
   },
   neutral: {
-    name: '中性',
-    colorKey: '--accent',
-    fallback: '#2f6fed',
-    shades: ['#2f6fed', '#6b9cff', '#93b4ff', '#1d4ed8'],
+    name: '另类噪音',
+    colorKey: '--ink-muted',
+    fallback: '#8e8e93',
   },
   risk: {
     name: '进取端',
-    colorKey: '--risk',
-    fallback: '#b45309',
-    shades: ['#b45309', '#d97706', '#f59e0b', '#fbbf24', '#fcd34d', '#92400e'],
+    colorKey: '--accent',
+    fallback: '#0071e3',
   },
 }
 
@@ -69,11 +67,7 @@ const sleeveTotals = computed(() => {
   return (
     [
       { sleeve: 'safe' as const, value: Math.max(b.safeValue, 0), ratio: b.safeRatio },
-      {
-        sleeve: 'neutral' as const,
-        value: Math.max(b.neutralValue, 0),
-        ratio: b.neutralRatio,
-      },
+      { sleeve: 'neutral' as const, value: Math.max(b.neutralValue, 0), ratio: b.neutralRatio },
       { sleeve: 'risk' as const, value: Math.max(b.riskValue, 0), ratio: b.riskRatio },
     ] as const
   ).filter((item) => item.value > 0)
@@ -93,12 +87,76 @@ const partsBySleeve = computed(() => {
   return map
 })
 
+const barbellCore = computed(() => {
+  const safe = Math.max(store.barbell.safeValue, 0)
+  const risk = Math.max(store.barbell.riskValue, 0)
+  const core = add(safe, risk)
+  return {
+    safe,
+    risk,
+    core,
+    safeRatio: core > 0 ? div(safe, core) : 0,
+    riskRatio: core > 0 ? div(risk, core) : 0,
+  }
+})
+
+const targetSafe = computed(() => contract.value.safe_target_ratio)
+const targetRisk = computed(() =>
+  contract.value.risk_target_ratio > 0
+    ? contract.value.risk_target_ratio
+    : Math.max(0, sub(1, targetSafe.value)),
+)
+
+const safeGap = computed(() => sub(barbellCore.value.safeRatio, targetSafe.value))
+const riskGap = computed(() => sub(barbellCore.value.riskRatio, targetRisk.value))
+
+const riskSplit = computed(() => {
+  let dividend = 0
+  let convex = 0
+  let parking = 0
+  for (const part of partsBySleeve.value.risk) {
+    const style = resolveRiskStyle(part.id, contract.value)
+    if (style === 'dividend') dividend = add(dividend, part.value)
+    else if (style === 'convex') convex = add(convex, part.value)
+    else parking = add(parking, part.value)
+  }
+  const deployed = add(dividend, convex)
+  const total = add(deployed, parking)
+  return {
+    dividend,
+    convex,
+    parking,
+    deployed,
+    total,
+    dividendShare: deployed > 0 ? div(dividend, deployed) : 0,
+    convexShare: deployed > 0 ? div(convex, deployed) : 0,
+    parkingShare: total > 0 ? div(parking, total) : 0,
+  }
+})
+
+const dividendTarget = computed(() => contract.value.dividend_of_risk_target)
+const convexTarget = computed(() => Math.max(0, sub(1, dividendTarget.value)))
+
+const observationValue = computed(
+  () => partsBySleeve.value.safe.find((p) => p.id === 'cash_observation')?.value ?? 0,
+)
+const seedParkingValue = computed(
+  () => partsBySleeve.value.risk.find((p) => p.id === 'us_seed_parking')?.value ?? 0,
+)
+
+function formatGap(gap: number) {
+  const abs = Math.abs(gap)
+  if (abs < 0.005) return '贴合'
+  return gap > 0 ? `高 ${percent(abs)}` : `低 ${percent(abs)}`
+}
+
 const chartOption = computed<ECOption>(() => {
   void isDark.value
-  const inkMuted = cssVar('--ink-muted', '#8b9aab')
-  const surfaceRaised = cssVar('--surface-raised', '#1a222d')
-  const ink = cssVar('--ink', '#e8eef4')
-  const lighten = isDark.value ? 0.12 : 0.18
+  const inkMuted = cssVar('--ink-muted', '#6a6a6a')
+  const surface = cssVar('--surface', '#ffffff')
+  const surfaceLine = cssVar('--surface-line', '#e5e5ea')
+  const ink = cssVar('--ink', '#181818')
+  const toward: '#000000' | '#ffffff' = isDark.value ? '#000000' : '#ffffff'
 
   const shadeIndex: Record<BarbellSleeve, number> = {
     safe: 0,
@@ -121,7 +179,7 @@ const chartOption = computed<ECOption>(() => {
     const meta = SLEEVE_META[part.sleeve]
     const base = cssVar(meta.colorKey, meta.fallback)
     const idx = shadeIndex[part.sleeve]++
-    const color = mixHex(base, '#ffffff', Math.min(0.55, lighten + idx * 0.1))
+    const color = mixHex(base, toward, Math.min(0.6, 0.16 + idx * 0.1))
     const sleeveTotal =
       part.sleeve === 'safe'
         ? store.barbell.safeValue
@@ -139,23 +197,19 @@ const chartOption = computed<ECOption>(() => {
   })
 
   return {
-    animationDuration: 450,
+    animationDuration: 360,
     tooltip: {
       trigger: 'item',
-      backgroundColor: surfaceRaised,
-      borderColor: cssVar('--surface-line', '#2c3644'),
-      textStyle: { color: ink, fontSize: 12 },
+      backgroundColor: surface,
+      borderColor: surfaceLine,
+      textStyle: { color: ink, fontSize: 14, fontFamily: '"Geist Variable", Geist, sans-serif' },
       formatter: (params: unknown) => {
         const p = params as {
           seriesName?: string
           name: string
           value: number
           percent: number
-          data: {
-            ratio?: number
-            sleeveName?: string
-            sleeveShare?: number
-          }
+          data: { ratio?: number; sleeveName?: string; sleeveShare?: number }
         }
         if (p.seriesName === '三端') {
           const ratioText =
@@ -166,7 +220,7 @@ const chartOption = computed<ECOption>(() => {
           typeof p.data?.sleeveShare === 'number'
             ? percent(p.data.sleeveShare)
             : `${p.percent.toFixed(1)}%`
-        return `${p.data.sleeveName ?? ''} · ${p.name}<br/>${money(p.value)} · 占该端 ${within} · 占总资产 ${p.percent.toFixed(1)}%`
+        return `${p.data.sleeveName ?? ''} · ${p.name}<br/>${money(p.value)} · 端内 ${within} · 总资产 ${p.percent.toFixed(1)}%`
       },
     },
     legend: {
@@ -177,27 +231,30 @@ const chartOption = computed<ECOption>(() => {
       icon: 'circle',
       itemWidth: 8,
       itemHeight: 8,
-      textStyle: { color: inkMuted, fontSize: 11 },
+      textStyle: {
+        color: inkMuted,
+        fontSize: 14,
+        fontFamily: '"Geist Variable", Geist, sans-serif',
+      },
       data: outerData.map((item) => item.name),
     },
     series: [
       {
         name: '三端',
         type: 'pie',
-        radius: ['0%', '40%'],
+        radius: ['0%', '38%'],
         center: ['50%', '46%'],
         silent: false,
         label: {
           position: 'inner',
-          color: '#fff',
-          fontSize: 12,
+          color: isDark.value ? '#0a0a0a' : '#ffffff',
+          fontSize: 13,
+          fontFamily: '"Geist Variable", Geist, sans-serif',
           formatter: '{b}\n{d}%',
-          textShadowColor: 'rgba(0,0,0,0.35)',
-          textShadowBlur: 2,
         },
         labelLine: { show: false },
         itemStyle: {
-          borderColor: surfaceRaised,
+          borderColor: surface,
           borderWidth: 2,
         },
         data: innerData,
@@ -205,28 +262,29 @@ const chartOption = computed<ECOption>(() => {
       {
         name: '明细',
         type: 'pie',
-        radius: ['50%', '76%'],
+        radius: ['48%', '74%'],
         center: ['50%', '46%'],
         avoidLabelOverlap: true,
         itemStyle: {
-          borderRadius: 4,
-          borderColor: surfaceRaised,
+          borderRadius: 6,
+          borderColor: surface,
           borderWidth: 2,
         },
         label: {
           color: ink,
-          formatter: '{b}\n{d}%',
-          fontSize: 12,
-          lineHeight: 16,
+          formatter: '{b} {d}%',
+          fontSize: 13,
+          fontFamily: '"Geist Variable", Geist, sans-serif',
+          lineHeight: 18,
         },
         labelLine: {
-          length: 14,
+          length: 16,
           length2: 8,
-          lineStyle: { color: inkMuted },
+          lineStyle: { color: surfaceLine },
         },
         emphasis: {
           scale: true,
-          scaleSize: 5,
+          scaleSize: 4,
           label: { fontWeight: 600 },
         },
         data: outerData,
@@ -237,72 +295,174 @@ const chartOption = computed<ECOption>(() => {
 </script>
 
 <template>
-  <section class="panel px-5 py-5 md:px-6">
-    <div class="flex items-end justify-between gap-3">
-      <div>
-        <h2 class="section-title">哑铃结构</h2>
-        <p class="mt-1 text-sm text-ink-muted">
-          内环三端 · 外环持仓明细；黄金 / 加密进中性，不计入安全端
-        </p>
-      </div>
-      <span class="i-carbon-chart-ring text-2xl text-ink-muted" />
+  <section class="space-y-10">
+    <div class="flex items-center justify-between gap-4">
+      <h2 class="section-title">哑铃结构</h2>
+      <AppIcon name="chart-pie" class="text-ink-muted" />
     </div>
 
-    <div class="mt-4 h-[28rem] w-full md:h-[36rem]">
+    <div class="grid gap-8 md:grid-cols-3">
+      <div class="space-y-2">
+        <div class="flex items-baseline justify-between gap-2 text-[14px]">
+          <span class="text-ink-muted">安全主比</span>
+          <span
+            class="stat-num"
+            :class="Math.abs(safeGap) < 0.05 ? 'text-ink-muted' : 'text-alert'"
+          >
+            {{ formatGap(safeGap) }}
+          </span>
+        </div>
+        <p class="stat-num text-[18px] font-semibold text-ink">
+          {{ percent(barbellCore.safeRatio) }}
+          <span class="ml-2 text-[14px] font-normal text-ink-muted">
+            / {{ percent(targetSafe) }}
+          </span>
+        </p>
+        <div class="h-1 overflow-hidden rounded-[8px] bg-surface-tint">
+          <div
+            class="h-full rounded-[8px] bg-ink"
+            :style="{ width: `${Math.min(barbellCore.safeRatio * 100, 100)}%` }"
+          />
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <div class="flex items-baseline justify-between gap-2 text-[14px]">
+          <span class="text-ink-muted">进取主比</span>
+          <span
+            class="stat-num"
+            :class="Math.abs(riskGap) < 0.05 ? 'text-ink-muted' : 'text-alert'"
+          >
+            {{ formatGap(riskGap) }}
+          </span>
+        </div>
+        <p class="stat-num text-[18px] font-semibold text-accent">
+          {{ percent(barbellCore.riskRatio) }}
+          <span class="ml-2 text-[14px] font-normal text-ink-muted">
+            / {{ percent(targetRisk) }}
+          </span>
+        </p>
+        <div class="h-1 overflow-hidden rounded-[8px] bg-surface-tint">
+          <div
+            class="h-full rounded-[8px] bg-accent"
+            :style="{ width: `${Math.min(barbellCore.riskRatio * 100, 100)}%` }"
+          />
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <div class="flex items-baseline justify-between gap-2 text-[14px]">
+          <span class="whitespace-nowrap text-ink-muted">分红 / 凸性</span>
+          <span class="stat-num whitespace-nowrap text-ink-muted">
+            {{ percent(dividendTarget) }} / {{ percent(convexTarget) }}
+          </span>
+        </div>
+        <p class="stat-num text-[18px] font-semibold text-ink">
+          {{ percent(riskSplit.dividendShare) }}
+          <span class="mx-1 text-ink-muted">/</span>
+          {{ percent(riskSplit.convexShare) }}
+        </p>
+        <div class="flex h-1 overflow-hidden rounded-[8px] bg-surface-tint">
+          <div
+            class="h-full bg-accent"
+            :style="{ width: `${Math.min(riskSplit.dividendShare * 100, 100)}%` }"
+          />
+          <div
+            class="h-full bg-ink-muted"
+            :style="{ width: `${Math.min(riskSplit.convexShare * 100, 100)}%` }"
+          />
+        </div>
+        <p
+          v-if="observationValue > 0 || seedParkingValue > 0"
+          class="stat-num pt-1 text-[14px] text-alert"
+        >
+          <template v-if="observationValue > 0">观察仓 {{ money(observationValue) }}</template>
+          <template v-if="observationValue > 0 && seedParkingValue > 0">·</template>
+          <template v-if="seedParkingValue > 0">待开枪 {{ money(seedParkingValue) }}</template>
+        </p>
+      </div>
+    </div>
+
+    <div class="h-[420px] w-full md:h-[520px]">
       <VChart class="h-full w-full" :option="chartOption" autoresize />
     </div>
 
-    <div class="mt-2 grid gap-3 md:grid-cols-3">
-      <div class="rounded-lg border border-safe/25 bg-safe-soft/50 px-4 py-3">
-        <p class="text-sm font-medium text-safe">安全端</p>
-        <p class="stat-num mt-1 text-lg font-semibold">
-          {{ money(store.barbell.safeValue) }}
-        </p>
-        <p class="mt-1 text-xs text-ink-muted">
-          {{ percent(store.barbell.safeRatio) }}
-        </p>
-        <ul class="mt-2 space-y-1 text-xs text-ink-muted">
-          <li v-for="part in partsBySleeve.safe" :key="part.id" class="flex justify-between gap-2">
-            <span>{{ part.name }}</span>
-            <span class="stat-num shrink-0">{{ money(part.value) }}</span>
+    <div class="grid gap-10 md:grid-cols-3">
+      <div class="space-y-4">
+        <div class="space-y-1">
+          <p class="text-[14px] font-medium text-ink-muted">安全端</p>
+          <p class="stat-num text-[24px] font-semibold text-ink">
+            {{ money(store.barbell.safeValue) }}
+          </p>
+          <p class="stat-num text-[14px] text-ink-muted">
+            {{ percent(store.barbell.safeRatio) }} · 主比 {{ percent(barbellCore.safeRatio) }}
+          </p>
+        </div>
+        <ul class="space-y-2 text-[14px]">
+          <li
+            v-for="part in partsBySleeve.safe"
+            :key="part.id"
+            class="flex items-baseline justify-between gap-4"
+          >
+            <span :class="part.id === 'cash_observation' ? 'text-alert' : 'text-ink-muted'">
+              {{ part.name }}
+            </span>
+            <span class="stat-num shrink-0 text-ink">{{ money(part.value) }}</span>
           </li>
-          <li v-if="partsBySleeve.safe.length === 0">暂无</li>
+          <li v-if="!partsBySleeve.safe.length" class="text-ink-muted">暂无</li>
         </ul>
       </div>
-      <div class="rounded-lg border border-accent/25 bg-accent-soft/50 px-4 py-3">
-        <p class="text-sm font-medium text-accent">中性</p>
-        <p class="stat-num mt-1 text-lg font-semibold">
-          {{ money(store.barbell.neutralValue) }}
-        </p>
-        <p class="mt-1 text-xs text-ink-muted">
-          {{ percent(store.barbell.neutralRatio) }}
-        </p>
-        <ul class="mt-2 space-y-1 text-xs text-ink-muted">
+
+      <div class="space-y-4">
+        <div class="space-y-1">
+          <p class="text-[14px] font-medium text-ink-muted">另类噪音</p>
+          <p class="stat-num text-[24px] font-semibold text-ink">
+            {{ money(store.barbell.neutralValue) }}
+          </p>
+          <p class="stat-num text-[14px] text-ink-muted">
+            {{ percent(store.barbell.neutralRatio) }}
+          </p>
+        </div>
+        <ul class="space-y-2 text-[14px]">
           <li
             v-for="part in partsBySleeve.neutral"
             :key="part.id"
-            class="flex justify-between gap-2"
+            class="flex items-baseline justify-between gap-4"
           >
-            <span>{{ part.name }}</span>
-            <span class="stat-num shrink-0">{{ money(part.value) }}</span>
+            <span class="text-ink-muted">{{ part.name }}</span>
+            <span class="stat-num shrink-0 text-ink">{{ money(part.value) }}</span>
           </li>
-          <li v-if="partsBySleeve.neutral.length === 0">暂无</li>
+          <li v-if="!partsBySleeve.neutral.length" class="text-ink-muted">暂无</li>
         </ul>
       </div>
-      <div class="rounded-lg border border-risk/25 bg-risk-soft/50 px-4 py-3">
-        <p class="text-sm font-medium text-risk">进取端</p>
-        <p class="stat-num mt-1 text-lg font-semibold">
-          {{ money(store.barbell.riskValue) }}
-        </p>
-        <p class="mt-1 text-xs text-ink-muted">
-          {{ percent(store.barbell.riskRatio) }}
-        </p>
-        <ul class="mt-2 space-y-1 text-xs text-ink-muted">
-          <li v-for="part in partsBySleeve.risk" :key="part.id" class="flex justify-between gap-2">
-            <span>{{ part.name }}</span>
-            <span class="stat-num shrink-0">{{ money(part.value) }}</span>
+
+      <div class="space-y-4">
+        <div class="space-y-1">
+          <p class="text-[14px] font-medium text-accent">进取端</p>
+          <p class="stat-num text-[24px] font-semibold text-ink">
+            {{ money(store.barbell.riskValue) }}
+          </p>
+          <p class="stat-num text-[14px] text-ink-muted">
+            {{ percent(store.barbell.riskRatio) }} · 主比 {{ percent(barbellCore.riskRatio) }}
+          </p>
+        </div>
+        <ul class="space-y-2 text-[14px]">
+          <li
+            v-for="part in partsBySleeve.risk"
+            :key="part.id"
+            class="flex items-baseline justify-between gap-4"
+          >
+            <span class="text-ink-muted">
+              {{ part.name }}
+              <template v-if="resolveRiskStyle(part.id, contract) === 'dividend'">· 分红</template>
+              <template v-else-if="resolveRiskStyle(part.id, contract) === 'convex'">
+                · 凸性
+              </template>
+              <template v-else>· 待开枪</template>
+            </span>
+            <span class="stat-num shrink-0 text-ink">{{ money(part.value) }}</span>
           </li>
-          <li v-if="partsBySleeve.risk.length === 0">暂无</li>
+          <li v-if="!partsBySleeve.risk.length" class="text-ink-muted">暂无</li>
         </ul>
       </div>
     </div>

@@ -16,7 +16,14 @@ import type {
   YuanGouRecord,
   YuanGouState,
 } from '@/types/finance'
-import { createId, normalizeFunFundCarryoverRule } from '@/utils/salary-allocation'
+import {
+  aggregateRatios,
+  createId,
+  normalizeFunFundCarryoverRule,
+  normalizeRatioItems,
+  sumFunFundAccounts,
+} from '@/utils/salary-allocation'
+import { normalizeIncertoContract } from '@/utils/incerto-contract'
 import { div, mul, round, sub } from '@/utils/decimal'
 import { isNavFundAccount } from '@/utils/fund-nav'
 import { applyFundHoldingsFromLots } from '@/utils/fund-trade'
@@ -74,6 +81,7 @@ export function normalizeSettings(raw: AppSettings | undefined): AppSettings {
       ),
     },
     fx_live: raw.fx_live ?? seed.fx_live ?? null,
+    incerto_contract: normalizeIncertoContract(raw.incerto_contract ?? seed.incerto_contract),
   }
 }
 
@@ -112,6 +120,29 @@ export function normalizeAccounts(raw: AccountsState | undefined): AccountsState
       yulibao.yield_rate = 0.015
     }
   }
+  // 公积金为固定中性账户：旧账本没有时补入，有则校正分类字段
+  let housing = rmb.find((item) => item.id === 'housing_fund')
+  if (!housing) {
+    const seedHousing = seed.rmb_pool.find((item) => item.id === 'housing_fund')
+    housing = clonePlain(
+      seedHousing ?? {
+        id: 'housing_fund',
+        name: '住房公积金',
+        type: 'bank' as const,
+        amount: 30000,
+        currency: 'CNY' as const,
+        yield_rate: 0.015,
+        note: '个人账户余额 · 归中性端，不可删除',
+      },
+    )
+    rmb.splice(Math.min(1, rmb.length), 0, housing)
+  } else {
+    housing.name = '住房公积金'
+    housing.type = 'bank'
+    housing.currency = 'CNY'
+    if (housing.yield_rate == null) housing.yield_rate = 0.015
+  }
+
   const gold = rmb.find((item) => item.id === 'gold_etf')
   if (gold) {
     gold.name = '博时黄金ETF联接C'
@@ -201,19 +232,21 @@ function alignSeededClassIds(list: string[], seededIds: Set<string>, aliveIds: S
   return next
 }
 
-/** 净值基金只进中性端；黄金账户已删除时不再把 gold_etf 补回去 */
+/** 净值基金只进中性端；黄金账户已删除时不再把 gold_etf 补回去；公积金固定进中性 */
 export function alignNeutralFundClassification(settings: AppSettings, accounts: AccountsState) {
   const fundIds = accounts.rmb_pool.filter((item) => isNavFundAccount(item)).map((item) => item.id)
   const fundSet = new Set(fundIds)
+  const hasHousing = accounts.rmb_pool.some((item) => item.id === 'housing_fund')
   const neutral = settings.asset_classification.neutral_assets.filter(
-    (id) => id !== 'gold_etf' || fundSet.has('gold_etf'),
+    (id) => (id !== 'gold_etf' || fundSet.has('gold_etf')) && (id !== 'housing_fund' || hasHousing),
   )
   for (const id of fundIds) {
     if (!neutral.includes(id)) neutral.push(id)
   }
+  if (hasHousing && !neutral.includes('housing_fund')) neutral.push('housing_fund')
   settings.asset_classification.neutral_assets = neutral
   settings.asset_classification.safe_assets = settings.asset_classification.safe_assets.filter(
-    (id) => !fundSet.has(id),
+    (id) => !fundSet.has(id) && id !== 'housing_fund',
   )
 }
 
@@ -313,6 +346,7 @@ export function normalizeYuanGou(raw: YuanGouState | undefined): YuanGouState {
   if (!raw) return seed
   const dailyCostCny = raw.daily_cost_cny ?? raw.daily_cost_usdt ?? seed.daily_cost_cny
   return {
+    enabled: raw.enabled === true,
     daily_cost_cny: dailyCostCny,
     reward_usdt: raw.reward_usdt ?? seed.reward_usdt,
     daily_cost_usdt: raw.daily_cost_usdt ?? dailyCostCny,
@@ -391,6 +425,57 @@ export function todayDateKey(date = dayjs().toDate()): string {
   return dayjs(date).format('YYYY-MM-DD')
 }
 
+/** 拆分钱包前的虚拟口袋；对成交行 4108.76 + 微信 800 */
+const LEGACY_FUN_POCKET = 4643.03
+const RECONCILED_FUN_BANK = 4108.76
+const RECONCILED_FUN_WECHAT = 800
+/** 已提现进交行的保险收入，现金已含在真实余额里 */
+const SETTLED_EXTRA_INCOME_ID = 'xinc_mvv1ubdi_wr5ds'
+
+function legacyFunFundSplit(raw: SalaryState['buckets'] | undefined, funPocket: number) {
+  const bankRaw = raw?.fun_fund_bank
+  const wechatRaw = raw?.fun_fund_wechat
+  const hasSplit = bankRaw != null || wechatRaw != null
+  if (!hasSplit && Math.abs(funPocket - LEGACY_FUN_POCKET) < 0.001) {
+    return { bank: RECONCILED_FUN_BANK, wechat: RECONCILED_FUN_WECHAT }
+  }
+  if (!hasSplit) {
+    return { bank: funPocket, wechat: 0 }
+  }
+  return {
+    bank: round(Number(bankRaw ?? 0), 2),
+    wechat: round(Number(wechatRaw ?? 0), 2),
+  }
+}
+
+function resolveFunFundAccounts(raw: SalaryState['buckets'] | undefined, funPocket: number) {
+  const listed = raw?.fun_fund_accounts
+  if (Array.isArray(listed) && listed.length > 0) {
+    const accounts = listed.map((item, index) => {
+      const id = String(item?.id || `ffw_${index + 1}`).trim() || `ffw_${index + 1}`
+      const name = String(item?.name || id).trim() || id
+      return {
+        id,
+        name,
+        amount: round(Math.max(0, Number(item?.amount) || 0), 2),
+      }
+    })
+    return {
+      fun_fund_accounts: accounts,
+      fun_fund_pocket: sumFunFundAccounts(accounts),
+    }
+  }
+  const split = legacyFunFundSplit(raw, funPocket)
+  const accounts = [
+    { id: 'bank', name: '交行', amount: split.bank },
+    { id: 'wechat', name: '微信', amount: split.wechat },
+  ]
+  return {
+    fun_fund_accounts: accounts,
+    fun_fund_pocket: sumFunFundAccounts(accounts),
+  }
+}
+
 export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: number): SalaryState {
   const seed = cloneSeed().salary
   if (!raw) {
@@ -400,6 +485,10 @@ export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: num
         emergency_reserve: yulibaoAmount,
         us_seed_parking: 0,
         cash_observation: 0,
+        fun_fund_accounts: [
+          { id: 'bank', name: '交行', amount: 0 },
+          { id: 'wechat', name: '微信', amount: 0 },
+        ],
         fun_fund_pocket: 0,
         travel_fund_pocket: 0,
       },
@@ -410,17 +499,21 @@ export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: num
   const parking = raw.buckets?.us_seed_parking ?? 0
   const observation = raw.buckets?.cash_observation ?? 0
   const funPocket = raw.buckets?.fun_fund_pocket ?? 0
+  const funWallets = resolveFunFundAccounts(raw.buckets, funPocket)
   const travelPocket = raw.buckets?.travel_fund_pocket ?? 0
+  const storedRatios = {
+    ...seed.settings.ratios,
+    ...raw.settings?.ratios,
+    travel_fund: raw.settings?.ratios?.travel_fund ?? seed.settings.ratios.travel_fund,
+  }
+  const ratioItems = normalizeRatioItems(raw.settings?.ratio_items, storedRatios)
 
   return {
     settings: {
       ...seed.settings,
       ...raw.settings,
-      ratios: {
-        ...seed.settings.ratios,
-        ...raw.settings?.ratios,
-        travel_fund: raw.settings?.ratios?.travel_fund ?? seed.settings.ratios.travel_fund,
-      },
+      ratios: aggregateRatios(ratioItems),
+      ratio_items: ratioItems,
       safety_pad_target: raw.settings?.safety_pad_target ?? seed.settings.safety_pad_target,
       fun_fund_charges: mergeFunFundCharges(raw.settings?.fun_fund_charges),
     },
@@ -428,7 +521,7 @@ export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: num
       emergency_reserve: emergency ?? Math.max(0, sub(sub(yulibaoAmount, parking), observation)),
       us_seed_parking: parking,
       cash_observation: observation,
-      fun_fund_pocket: funPocket,
+      ...funWallets,
       travel_fund_pocket: travelPocket,
     },
     history: (raw.history ?? []).map((item) => ({
@@ -438,7 +531,16 @@ export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: num
       fun_fund_spent: item.fun_fund_spent ?? 0,
       fun_fund_carried: item.fun_fund_carried ?? false,
     })),
-    extra_income_history: raw.extra_income_history ?? [],
+    extra_income_history: (raw.extra_income_history ?? []).map((item) => {
+      const wallet =
+        typeof item.wallet === 'string' && item.wallet.trim() ? item.wallet.trim() : undefined
+      const cashSettled = item.cash_settled === true || item.id === SETTLED_EXTRA_INCOME_ID
+      return {
+        ...item,
+        ...(wallet ? { wallet } : {}),
+        ...(cashSettled ? { cash_settled: true } : {}),
+      }
+    }),
     remit_history: raw.remit_history ?? [],
     carryover_history: (raw.carryover_history ?? []).map((item) => ({
       ...item,
@@ -449,6 +551,14 @@ export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: num
       to_travel: item.to_travel ?? 0,
       to_fun: item.to_fun ?? 0,
     })),
+    safety_fund_entries: (raw.safety_fund_entries ?? [])
+      .map((item) => ({
+        id: String(item.id || createId('sfe')),
+        amount: round(Number(item.amount) || 0, 2),
+        note: String(item.note || '').trim() || '安全基金',
+        created_at: String(item.created_at || dayjs().toISOString()),
+      }))
+      .filter((item) => item.amount !== 0),
     fun_fund_charge_history: (raw.fun_fund_charge_history ?? []).map((item) => {
       const due = String(item.reimburse_due || '')
       const note = String(item.reimburse_note || '').trim()
@@ -461,6 +571,9 @@ export function normalizeSalary(raw: SalaryState | undefined, yulibaoAmount: num
         amount: Number(item.amount ?? 0),
         currency: item.currency || 'USD',
         paid_at: String(item.paid_at || dayjs().toISOString()),
+        ...(typeof item.wallet === 'string' && item.wallet.trim()
+          ? { wallet: item.wallet.trim() }
+          : {}),
         ...(/^\d{4}-\d{2}-\d{2}$/.test(due) ? { reimburse_due: due } : {}),
         ...(note ? { reimburse_note: note } : {}),
         ...(reimbursedAt ? { reimbursed_at: reimbursedAt } : {}),

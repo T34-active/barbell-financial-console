@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: pbfc-backend
+  datasource:
+    url: ${APP_DB_URL:jdbc:mysql://127.0.0.1:3306/pbfc?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${APP_DB_USERNAME:pbfc}
+    password: ${APP_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${APP_DB_POOL_SIZE:5}
+      minimum-idle: 1
+      connection-timeout: 5000
+      pool-name: pbfc-pool
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    default-property-inclusion: non_null
+
+server:
+  address: ${APP_HOST:127.0.0.1}
+  port: ${APP_PORT:8080}
+  forward-headers-strategy: framework
+  tomcat:
+    threads:
+      max: 20
+      min-spare: 2
+    max-swallow-size: 20MB
+    max-http-form-post-size: 1MB
+  error:
+    include-message: never
+    include-stacktrace: never
+
+app:
+  jwt:
+    secret: ${APP_JWT_SECRET:}
+    ttl: ${APP_JWT_TTL:7d}
+  bootstrap:
+    username: ${APP_BOOTSTRAP_USERNAME:}
+    password: ${APP_BOOTSTRAP_PASSWORD:}
+  cors-allowed-origins: ${APP_CORS_ORIGINS:}
+  login:
+    max-attempts: 5
+    window: 10m
+  register:
+    invite-code: ${APP_REGISTER_INVITE_CODE:}
+  admin:
+    token: ${APP_ADMIN_TOKEN:}
+
+logging:
+  level:
+    root: INFO
+    com.pbfc.console: INFO
+    org.hibernate.SQL: WARN

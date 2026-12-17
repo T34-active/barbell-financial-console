@@ -1,10 +1,13 @@
 import dayjs from 'dayjs'
 import type {
   FunFundCarryoverRule,
+  FunFundPocketAccount,
+  FunFundWallet,
   SalaryAllocationLine,
   SalaryAllocationMode,
   SalaryAllocationPreview,
   SalaryLineKey,
+  SalaryRatioItem,
   SalaryRatios,
 } from '@/types/finance'
 import { add, div, mul, round, sub } from '@/utils/decimal'
@@ -102,7 +105,36 @@ export function normalizeFunFundCarryoverRule(raw: unknown): FunFundCarryoverRul
 }
 
 export function funFundCarryoverLabel(rule: FunFundCarryoverRule): string {
-  return FUN_FUND_CARRYOVER_OPTIONS.find((item) => item.value === rule)?.label ?? '50/50 安全垫 + 进攻'
+  return (
+    FUN_FUND_CARRYOVER_OPTIONS.find((item) => item.value === rule)?.label ?? '50/50 安全垫 + 进攻'
+  )
+}
+
+/** 默认口袋：兼容旧数据 bank / wechat */
+export const DEFAULT_FUN_FUND_ACCOUNTS: FunFundPocketAccount[] = [
+  { id: 'bank', name: '交行', amount: 0 },
+  { id: 'wechat', name: '微信', amount: 0 },
+]
+
+export function sumFunFundAccounts(accounts: FunFundPocketAccount[]): number {
+  return round(
+    accounts.reduce((sum, item) => add(sum, item.amount || 0), 0),
+    2,
+  )
+}
+
+export function funFundWalletLabel(
+  wallet: FunFundWallet | undefined,
+  accounts?: FunFundPocketAccount[],
+): string {
+  if (wallet && accounts?.length) {
+    const found = accounts.find((item) => item.id === wallet)
+    if (found) return found.name
+  }
+  if (wallet === 'wechat') return '微信'
+  if (wallet === 'bank') return '交行'
+  if (wallet) return wallet
+  return accounts?.[0]?.name ?? '默认口袋'
 }
 
 export function splitFunFundCarryover(remaining: number, rule: FunFundCarryoverRule) {
@@ -127,7 +159,7 @@ export function splitFunFundCarryover(remaining: number, rule: FunFundCarryoverR
   return zero
 }
 
-/** 分单位整数分摊，最后一项吃残差，保证合计等于总额 */
+/** 分单位整数分摊。比例合计为 100% 时，最后一项吃分位残差；不足 100% 时剩下来的不入账。 */
 export function allocateByRatios(
   total: number,
   orderedKeys: SalaryLineKey[],
@@ -136,18 +168,68 @@ export function allocateByRatios(
   const cents = round(mul(total, 100), 0)
   const result = {} as Record<SalaryLineKey, number>
   let allocatedCents = 0
+  const ratioSum = orderedKeys.reduce((sum, key) => add(sum, ratios[key] ?? 0), 0)
+  const fillsAll = Math.abs(sub(ratioSum, 1)) <= 1e-4
 
   orderedKeys.forEach((key, index) => {
-    if (index === orderedKeys.length - 1) {
+    if (fillsAll && index === orderedKeys.length - 1) {
       result[key] = div(sub(cents, allocatedCents), 100)
       return
     }
-    const share = round(mul(cents, ratios[key]), 0)
+    const share = round(mul(cents, ratios[key] ?? 0), 0)
     result[key] = div(share, 100)
     allocatedCents = add(allocatedCents, share)
   })
 
   return result
+}
+
+export function defaultRatioItems(ratios: SalaryRatios): SalaryRatioItem[] {
+  return SALARY_LINE_KEYS.map((key) => ({
+    id: `ratio_${key}`,
+    key,
+    label: LINE_META[key].label,
+    ratio: round(ratios[key] ?? 0, 6),
+  }))
+}
+
+export function aggregateRatios(items: SalaryRatioItem[]): SalaryRatios {
+  const ratios: SalaryRatios = {
+    parents: 0,
+    safety_pad: 0,
+    us_seed: 0,
+    fun_fund: 0,
+    travel_fund: 0,
+  }
+  for (const item of items) {
+    if (!SALARY_LINE_KEYS.includes(item.key)) continue
+    ratios[item.key] = round(add(ratios[item.key], item.ratio), 6)
+  }
+  return ratios
+}
+
+export function normalizeRatioItems(
+  raw: SalaryRatioItem[] | undefined,
+  ratios: SalaryRatios,
+): SalaryRatioItem[] {
+  if (!raw) return defaultRatioItems(ratios)
+  return raw.map((item) => {
+    const key = SALARY_LINE_KEYS.includes(item.key) ? item.key : 'safety_pad'
+    return {
+      id: String(item.id || createId('ratio')),
+      key,
+      label: String(item.label || '').trim() || LINE_META[key].label,
+      ratio: round(Math.max(0, Number(item.ratio) || 0), 6),
+    }
+  })
+}
+
+function ratioItemLabel(key: SalaryLineKey, items?: SalaryRatioItem[]) {
+  const names = (items ?? [])
+    .filter((item) => item.key === key && item.label.trim())
+    .map((item) => item.label.trim())
+  if (!names.length) return LINE_META[key].label
+  return [...new Set(names)].join('、')
 }
 
 /** 额外收入跳过爸妈：把剩余项按原相对权重归一到 100% */
@@ -181,8 +263,11 @@ export function sumRatios(ratios: SalaryRatios): number {
   )
 }
 
-export function ratiosAreValid(ratios: SalaryRatios, epsilon = 1e-6): boolean {
-  return Math.abs(sub(sumRatios(ratios), 1)) <= epsilon
+/** 每一项不为负，且合计不超过 100% */
+export function ratiosAreValid(ratios: SalaryRatios, epsilon = 1e-4): boolean {
+  const sum = sumRatios(ratios)
+  if (sum > add(1, epsilon)) return false
+  return SALARY_LINE_KEYS.every((key) => (ratios[key] ?? 0) >= -epsilon)
 }
 
 export function resolveAllocationMode(
@@ -202,6 +287,8 @@ export function buildSalaryAllocation(input: {
   nasdaqPeThreshold?: number
   /** 快乐基金须先锁住的订阅额度（CNY） */
   funFundReserveCny?: number
+  /** 自定义比例名称；同一去向多条时用顿号接起来 */
+  ratioItems?: SalaryRatioItem[]
 }): SalaryAllocationPreview {
   const {
     salary,
@@ -212,6 +299,7 @@ export function buildSalaryAllocation(input: {
     nasdaqPeCurrent = 0,
     nasdaqPeThreshold = 30,
     funFundReserveCny = 0,
+    ratioItems,
   } = input
 
   const mode = resolveAllocationMode(emergencyReserve, safetyPadTarget)
@@ -251,7 +339,7 @@ export function buildSalaryAllocation(input: {
   const lines: SalaryAllocationLine[] = [
     {
       key: 'parents',
-      label: LINE_META.parents.label,
+      label: ratioItemLabel('parents', ratioItems),
       destination: LINE_META.parents.destination,
       note: `一人一半：${fmt(parentsSplit[0])} + ${fmt(parentsSplit[1])}。${LINE_META.parents.note}`,
       ratio: ratios.parents,
@@ -260,7 +348,7 @@ export function buildSalaryAllocation(input: {
     },
     {
       key: 'safety_pad',
-      label: LINE_META.safety_pad.label,
+      label: ratioItemLabel('safety_pad', ratioItems),
       destination: isSafetyPadFull
         ? peGuardActive
           ? '并入进攻份额 → 因高估转入现金观察仓'
@@ -275,7 +363,7 @@ export function buildSalaryAllocation(input: {
     },
     {
       key: 'us_seed',
-      label: LINE_META.us_seed.label,
+      label: ratioItemLabel('us_seed', ratioItems),
       destination: peGuardActive
         ? '现金观察仓（余利宝，待 PE 回落再释放）'
         : LINE_META.us_seed.destination,
@@ -291,6 +379,7 @@ export function buildSalaryAllocation(input: {
     {
       key: 'fun_fund',
       ...LINE_META.fun_fund,
+      label: ratioItemLabel('fun_fund', ratioItems),
       destination:
         funFundReserveCny > 0
           ? `当月快乐口袋 · 先锁 Cursor ${fmt(funFundReserveCny)}`
@@ -306,6 +395,7 @@ export function buildSalaryAllocation(input: {
     {
       key: 'travel_fund',
       ...LINE_META.travel_fund,
+      label: ratioItemLabel('travel_fund', ratioItems),
       ratio: travelRatio,
       amount: amounts.travel_fund,
     },

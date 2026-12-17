@@ -13,9 +13,14 @@ const fundProducts = computed(() => {
   const ids = new Set(store.settings.asset_classification.neutral_assets)
   return store.accounts.rmb_pool.filter((a) => ids.has(a.id) && isNavFundAccount(a))
 })
+const housingFund = computed(
+  () => store.accounts.rmb_pool.find((a) => a.id === 'housing_fund') ?? null,
+)
 const otherNeutral = computed(() => {
   const ids = new Set(store.settings.asset_classification.neutral_assets)
-  return store.accounts.rmb_pool.filter((a) => ids.has(a.id) && !isNavFundAccount(a))
+  return store.accounts.rmb_pool.filter(
+    (a) => ids.has(a.id) && !isNavFundAccount(a) && a.id !== 'housing_fund',
+  )
 })
 const cryptoAssets = computed(() => {
   const ids = new Set(store.settings.asset_classification.crypto_assets ?? [])
@@ -101,8 +106,16 @@ watch(fundQuery, (query) => {
   }
 })
 
-const sectionTab = ref<'crypto' | 'fund'>('crypto')
+const sectionTab = ref<'housing' | 'crypto' | 'fund'>('housing')
 const cryptoVenue = ref('htx_earn_usdt')
+
+function saveHousingAmount(amount: number) {
+  try {
+    store.updatePoolAmount('rmb_pool', 'housing_fund', amount)
+  } catch (error) {
+    if (error instanceof Error) ElMessage.error(error.message)
+  }
+}
 
 watch(
   cryptoAssets,
@@ -126,7 +139,6 @@ function cryptoTabLabel(id: string, name: string) {
 }
 
 const fundReady = computed(() => fundLookup.value != null)
-
 const fundLookupHint = computed(() => {
   const hit = fundLookup.value
   if (!hit) return ''
@@ -153,10 +165,23 @@ async function saveAddFund() {
 </script>
 
 <template>
-  <section class="space-y-4">
+  <section class="space-y-8">
     <el-tabs v-model="sectionTab" class="section-tabs">
-      <el-tab-pane label="加密赌注池" name="crypto">
-        <div class="space-y-4">
+      <el-tab-pane label="公积金" name="housing">
+        <div class="pt-4">
+          <PoolAccountCard
+            v-if="housingFund"
+            :account="housingFund"
+            editable
+            delta-only
+            @save-amount="saveHousingAmount"
+          />
+          <p v-else class="text-[14px] text-ink-muted">公积金账户未加载</p>
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="加密池" name="crypto">
+        <div class="space-y-10 pt-4">
           <el-tabs v-if="cryptoAssets.length" v-model="cryptoVenue" class="venue-tabs">
             <el-tab-pane
               v-for="account in cryptoAssets"
@@ -165,16 +190,15 @@ async function saveAddFund() {
               :name="account.id"
             />
           </el-tabs>
+
           <YuanGouPanel :venue-id="cryptoVenue" />
-          <div v-if="activeCrypto">
-            <div class="mb-2 flex flex-wrap items-end justify-between gap-2">
-              <h3 class="text-sm font-medium text-alert">持仓账户</h3>
-              <p class="text-xs text-ink-muted">
-                本月一元购花费
-                {{ formatMoney(store.yuanGouPeriodStats.month.spendCny, 'CNY') }}
-                · 累计
-                {{ formatMoney(store.yuanGouPeriodStats.total.spendCny, 'CNY') }}
-                · 抢到
+
+          <div v-if="activeCrypto" class="space-y-4">
+            <div class="flex flex-wrap items-baseline justify-between gap-4">
+              <h3 class="section-title">持仓账户</h3>
+              <p v-if="store.yuanGou.enabled" class="stat-num text-[14px] text-ink-muted">
+                本月 {{ formatMoney(store.yuanGouPeriodStats.month.spendCny, 'CNY') }} · 累计
+                {{ formatMoney(store.yuanGouPeriodStats.total.spendCny, 'CNY') }} ·
                 {{ formatMoney(store.yuanGouPeriodStats.total.gotUsdt, 'USDT') }}
               </p>
             </div>
@@ -183,19 +207,15 @@ async function saveAddFund() {
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="中性 · 基金" name="fund">
-        <div class="space-y-4">
-          <div class="flex flex-wrap items-end justify-between gap-2">
-            <p class="text-xs text-ink-muted">
-              每只公募基金独立份额、净值与 FIFO。买入只记份额，不从现金扣款。
-            </p>
-            <el-button type="primary" plain @click="openAddFund">添加基金</el-button>
+      <el-tab-pane label="公募基金" name="fund">
+        <div class="space-y-12 pt-4">
+          <div class="flex items-center justify-between gap-4">
+            <h2 class="section-title">公募基金</h2>
+            <el-button type="primary" @click="openAddFund">添加基金</el-button>
           </div>
-          <p v-if="!fundProducts.length" class="text-sm text-ink-muted">
-            暂无基金产品，点右上角添加
-          </p>
+          <p v-if="!fundProducts.length" class="text-[14px] text-ink-muted">暂无基金产品</p>
           <FundProductPanel v-for="account in fundProducts" :key="account.id" :account="account" />
-          <div v-if="otherNeutral.length" class="grid gap-3 sm:grid-cols-2">
+          <div v-if="otherNeutral.length" class="grid gap-6 sm:grid-cols-2">
             <PoolAccountCard v-for="account in otherNeutral" :key="account.id" :account="account" />
           </div>
         </div>
@@ -209,16 +229,16 @@ async function saveAddFund() {
       class="max-w-md"
       destroy-on-close
     >
-      <div class="space-y-4">
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">搜索基金</label>
+      <div class="space-y-5">
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">搜索基金</label>
           <el-autocomplete
             v-model="fundQuery"
             :fetch-suggestions="queryFundSuggestions"
             :debounce="300"
             :trigger-on-focus="false"
             highlight-first-item
-            placeholder="代码或名称，如 002611 / 黄金"
+            placeholder="002611 / 黄金"
             class="w-full!"
             @select="onFundSuggestSelect"
           >
@@ -229,13 +249,12 @@ async function saveAddFund() {
               </div>
             </template>
           </el-autocomplete>
-          <p v-if="fundLookingUp" class="mt-1 text-xs text-ink-muted">正在搜索…</p>
-          <p v-else-if="fundLookup" class="mt-1 text-xs text-safe">已选 {{ fundLookupHint }}</p>
-          <p v-else class="mt-1 text-xs text-ink-muted">输入后从候选里点选，方向键 + 回车也可</p>
+          <p v-if="fundLookingUp" class="text-[14px] text-ink-muted">搜索中…</p>
+          <p v-else-if="fundLookup" class="text-[14px] text-accent">{{ fundLookupHint }}</p>
         </div>
-        <div>
-          <label class="mb-1 block text-xs text-ink-muted">基金名称（可改）</label>
-          <el-input v-model="fundForm.name" placeholder="选中候选后自动填入" maxlength="48" />
+        <div class="space-y-2">
+          <label class="block text-[14px] text-ink-muted">名称</label>
+          <el-input v-model="fundForm.name" maxlength="48" />
         </div>
       </div>
       <template #footer>

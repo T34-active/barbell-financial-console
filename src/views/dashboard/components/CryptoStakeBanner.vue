@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useFinanceStore } from '@/stores/finance'
+import { useScrollProximity } from '@/composables/useScrollProximity'
 import { formatMoney, formatPercent } from '@/utils/currency'
 import { add } from '@/utils/decimal'
 import HtxDailyYieldDialog from '@/components/accounts/HtxDailyYieldDialog.vue'
 
 const store = useFinanceStore()
+const rootRef = ref<HTMLElement | null>(null)
+const { isNear } = useScrollProximity(rootRef)
 const now = useNow({ interval: 1000 })
 const status = computed(() => store.htxYieldAt(now.value))
 const yieldDialogVisible = ref(false)
@@ -42,50 +45,49 @@ async function handleOverflow() {
 
 <template>
   <section
-    class="panel accent-bar px-4 py-3"
-    :class="status.highYield ? 'border-l-safe' : 'border-l-alert'"
+    ref="rootRef"
+    class="intent-zone panel flex flex-col justify-between gap-4 p-6"
+    :data-intent-active="isNear ? 'true' : undefined"
   >
-    <div class="flex flex-col gap-1.5">
-      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <p class="text-sm font-medium">加密赌注池</p>
-        <p class="stat-num text-xs text-ink-muted">
-          HTX {{ formatMoney(store.htxEarnUsdt, 'USDT') }} · OKX
-          {{ formatMoney(store.okxEarnUsdt, 'USDT') }} · 合计
-          {{ formatMoney(add(store.htxEarnUsdt, store.okxEarnUsdt), 'USDT') }}
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <p
-          class="flex items-center gap-1.5 text-xs font-medium"
-          :class="status.highYield ? 'text-safe' : 'text-alert'"
+    <div class="flex items-center justify-between gap-4">
+      <h2 class="section-title">加密池</h2>
+      <span
+        class="inline-flex items-center gap-2 text-[14px] font-medium"
+        :class="status.highYield ? 'text-ink-muted' : 'text-alert'"
+      >
+        <span class="status-dot" :class="status.highYield ? 'bg-ink' : 'bg-alert'" />
+        {{ formatPercent(status.rate) }}
+      </span>
+    </div>
+
+    <div class="space-y-2">
+      <p class="stat-num text-[24px] font-semibold leading-tight text-ink">
+        {{ formatMoney(add(store.htxEarnUsdt, store.okxEarnUsdt), 'USDT') }}
+      </p>
+      <p class="stat-num text-[14px] text-ink-muted">
+        HTX {{ formatMoney(store.htxEarnUsdt, 'USDT') }} · OKX
+        {{ formatMoney(store.okxEarnUsdt, 'USDT') }}
+      </p>
+      <div class="intent-actions flex flex-wrap items-center gap-3 pt-1">
+        <button
+          type="button"
+          class="text-[14px] font-medium text-accent hover:underline"
+          @click="yieldDialogVisible = true"
         >
-          <span class="status-dot bg-current" />
-          {{ status.label }}
-        </p>
+          今日 {{ formatMoney(status.daily, 'USDT', { digits: 6 }) }}
+        </button>
         <el-button
           v-if="status.plan.needsAction"
           size="small"
-          :type="status.plan.canExecute ? 'danger' : 'info'"
+          :type="status.plan.canExecute ? 'danger' : 'default'"
           :disabled="!status.plan.canExecute"
           @click="handleOverflow"
         >
-          {{ status.plan.canExecute ? '溢流转存' : '溢出不足 2U' }}
+          {{ status.plan.canExecute ? '溢流转存' : '不足 2U' }}
         </el-button>
       </div>
     </div>
-    <p class="hint stat-num mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5">
-      <span>HTX 年化 {{ formatPercent(status.rate) }}</span>
-      <span>每小时 {{ formatMoney(status.hourly, 'USDT', { digits: 8 }) }}</span>
-      <button
-        type="button"
-        class="cursor-pointer text-ink-muted underline decoration-dotted underline-offset-2 hover:text-ink"
-        @click="yieldDialogVisible = true"
-      >
-        今日 {{ formatMoney(status.daily, 'USDT', { digits: 8 }) }}
-      </button>
-      <span>阈值 {{ status.threshold }} U</span>
-      <span>OKX 年化 {{ formatPercent(store.settings.rules.okx_yield_rate) }}</span>
-    </p>
+
     <HtxDailyYieldDialog
       v-model:visible="yieldDialogVisible"
       :rows="status.hourlyLedger"
